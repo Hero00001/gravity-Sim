@@ -238,7 +238,7 @@ static void test_csv_for_all_presets() {
         validateCsv(path, meta, d.history.size());
     }
 
-    // P0-10 acceptance: 10,000 steps of a bound two-body run export cleanly.
+    // 10,000 steps of a bound two-body run export cleanly.
     World w = makeBoundPair();
     gs::Diagnostics d;
     d.begin(w, w.bodies[1].id);

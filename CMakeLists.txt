@@ -84,11 +84,27 @@ add_executable(sadim
   src/render/renderer.cpp
   src/render/mesh.cpp
   src/render/grid.cpp
-  src/render/hud.cpp
-  src/app/input.cpp)
+  src/app/input.cpp
+  src/app/event_queue.cpp
+  src/ui/theme.cpp
+  src/ui/fonts.cpp
+  src/ui/gl_state.cpp
+  src/ui/plots.cpp
+  src/ui/ui.cpp
+  ${THIRD_PARTY_DIR}/imgui/imgui.cpp
+  ${THIRD_PARTY_DIR}/imgui/imgui_draw.cpp
+  ${THIRD_PARTY_DIR}/imgui/imgui_tables.cpp
+  ${THIRD_PARTY_DIR}/imgui/imgui_widgets.cpp
+  ${THIRD_PARTY_DIR}/imgui/backends/imgui_impl_glfw.cpp
+  ${THIRD_PARTY_DIR}/imgui/backends/imgui_impl_opengl3.cpp
+  ${THIRD_PARTY_DIR}/implot/implot.cpp
+  ${THIRD_PARTY_DIR}/implot/implot_items.cpp)
 target_include_directories(sadim PRIVATE
   ${GLEW_INCLUDE_DIR}
-  ${GLFW_INCLUDE_DIR})
+  ${GLFW_INCLUDE_DIR}
+  "${THIRD_PARTY_DIR}/imgui"
+  "${THIRD_PARTY_DIR}/imgui/backends"
+  "${THIRD_PARTY_DIR}/implot")
 target_link_libraries(sadim PRIVATE
   sadim_core
   ${GLFW_IMPLIB}
@@ -107,7 +123,14 @@ add_custom_command(TARGET sadim POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${GLFW_DLL}" "${GLEW_DLL}"
     "$<TARGET_FILE_DIR:sadim>"
-  COMMENT "Copying runtime DLLs for sadim")
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${THIRD_PARTY_DIR}/fonts" "$<TARGET_FILE_DIR:sadim>/fonts"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${THIRD_PARTY_DIR}/assets" "$<TARGET_FILE_DIR:sadim>/assets"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${THIRD_PARTY_DIR}/NOTICES.md"
+    "$<TARGET_FILE_DIR:sadim>/NOTICES.md"
+  COMMENT "Copying runtime DLLs and bundled UI assets for sadim")
 
 enable_testing()
 
@@ -136,3 +159,16 @@ add_test(NAME diagnostics COMMAND test_diagnostics)
 add_executable(test_elements tests/test_elements.cpp)
 target_link_libraries(test_elements PRIVATE sadim_core)
 add_test(NAME elements COMMAND test_elements)
+
+add_executable(test_event_queue
+  tests/test_event_queue.cpp
+  src/app/event_queue.cpp
+  src/app/input.cpp
+  src/render/grid.cpp)
+target_include_directories(test_event_queue PRIVATE ${GLFW_INCLUDE_DIR})
+target_link_libraries(test_event_queue PRIVATE sadim_core)
+add_test(NAME event_queue COMMAND test_event_queue)
+
+add_executable(test_camera_framing tests/test_camera_framing.cpp)
+target_link_libraries(test_camera_framing PRIVATE sadim_core)
+add_test(NAME camera_framing COMMAND test_camera_framing)

@@ -8,16 +8,22 @@
 
 namespace gs::render {
 
+// Predicted trajectory for a body being placed, in primary-relative metres.
+struct ConicOverlay {
+    std::vector<glm::dvec3> points;
+    glm::dvec3 origin{0.0};   // primary position in metres
+};
+
 class Renderer {
 public:
     bool init();
     void shutdown();
     // Full draw path — viewport follows fbw/fbh every frame (resize-safe), then the
     // starfield, grid, trails, glow halos and bodies are drawn from the (const) world
-    // state. `selectedId` gets a bright ring; `hoverId` (when different) gets a dim one.
+    // state. `selectedId` gets a dashed violet ring; `hoverId` a dim solid ring.
     void draw(const gs::World& world, const Camera& cam, int fbw, int fbh,
               const GridConfig& grid, std::uint64_t selectedId = 0,
-              std::uint64_t hoverId = 0);
+              std::uint64_t hoverId = 0, const ConicOverlay* conic = nullptr);
 
 private:
     struct GpuBody { unsigned vao = 0, vbo = 0; double radius = -1.0; int count = 0; };
@@ -55,7 +61,8 @@ private:
     void drawGrid(const GridConfig& grid, const gs::World& world, const Camera& cam, float aspect);
     void drawTrails(const gs::World& world, const Camera& cam, float aspect);
     void drawRing(const gs::World& world, const Camera& cam, float aspect, std::uint64_t id,
-                  const glm::vec4& color, float ringScale);
+                  const glm::vec4& color, float ringScale, bool dashed = false);
+    void drawConic(const Camera& cam, float aspect, const ConicOverlay& conic);
 };
 
 } // namespace gs::render

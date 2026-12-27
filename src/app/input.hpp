@@ -3,6 +3,7 @@
 #include "app/glfw_seam.hpp"
 #include "physics/world.hpp"
 #include "physics/scene.hpp"
+#include "physics/orbital_elements.hpp"
 #include "render/camera.hpp"
 #include "render/grid.hpp"
 #include <GLFW/glfw3.h>
@@ -19,6 +20,7 @@ struct InputContext {
     gs::render::Camera* cam = nullptr;
     double frameDelta = 0.0;    // raw wall seconds this frame
     int fbw = 800, fbh = 600;
+    bool allowCameraKeys = true; // false while a UI text field wants keyboard input
 };
 
 // Owns the input state machine: Idle <-> Placing, plus selection / follow / grab,
@@ -42,7 +44,9 @@ public:
     std::uint64_t selectedId() const { return selectedId_; }
     std::uint64_t hoverId() const { return hoverId_; }
     bool hudVisible() const { return hudVisible_; }
+    void setPanelsVisible(bool v) { hudVisible_ = v; }
     bool helpVisible() const { return helpVisible_; }
+    std::uint64_t sceneEpoch() const { return sceneEpoch_; }
     bool isFollowing() const { return followId_ != 0; }
     int trailCap() const { return int(kTrailCaps[trailCapIdx_]); }
     bool isPlacing() const { return mode_ == Mode::Placing; }
@@ -51,12 +55,16 @@ public:
     bool hasPendingPress() const { return pendingPress_; }
     bool isLooking() const { return lookHeld_; }
 
-    // Scene-level accessors. main.cpp reads these each frame.
+    // Scene-level accessors. main.cpp and the UI read and adjust these each frame.
     void bind(gs::World* w, gs::render::Camera* c) { world_ = w; cam_ = c; }
     void loadPreset(int n);                             // 1..4
     bool quicksave();                                   // F5
     bool quickload();                                   // F9
+    std::uint64_t saveAttemptId() const { return saveAttemptId_; }
+    bool lastSaveOk() const { return lastSaveOk_; }
     void resetToSnapshot();                             // F10
+    void setGridMode(gs::render::GridMode m) { gridCfg_.mode = m; }
+    bool snapVelocity(gs::SnapKind kind);
     const gs::render::GridConfig& gridConfig() const { return gridCfg_; }
     const std::string& sceneName() const { return sceneName_; }
 
@@ -71,10 +79,8 @@ private:
     float lastX_ = 400.f, lastY_ = 300.f;
     bool firstMouse_ = true;
     int trailCapIdx_ = 4;                               // 1024
-    bool hudVisible_ = true;
-    bool helpVisible_ = true;                           // F1; auto-hides after a while
-    bool helpAutoHidden_ = false;
-    double appTime_ = 0.0;                              // wall seconds since start
+    bool hudVisible_ = false;                           // drawers and dock hidden on first launch
+    bool helpVisible_ = false;                          // F1 key reference
     gs::World* world_ = nullptr;
     gs::render::Camera* cam_ = nullptr;
     int fbw_ = 800, fbh_ = 600;
@@ -96,6 +102,9 @@ private:
     // scene-level state
     gs::render::GridConfig gridCfg_;                   // current grid, mirrored for the renderer
     std::string sceneName_ = "Sandbox";
+    std::uint64_t sceneEpoch_ = 0;
+    std::uint64_t saveAttemptId_ = 0;
+    bool lastSaveOk_ = true;
     gs::Scene snapshot_;                               // reset snapshot (taken at preset load / quickload)
     double refRadiusUnits_ = 5000.0;                  // camera framing reference
 

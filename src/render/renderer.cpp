@@ -165,6 +165,13 @@ bool sameGrid(const GridConfig& a, const GridConfig& b) {
            a.divisions == b.divisions && a.planeYFactor == b.planeYFactor;
 }
 
+glm::vec4 filmGradeColor(const glm::vec4& c, bool selfLuminous) {
+    const float lum = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+    const float sat = selfLuminous ? 0.62f : 0.42f;
+    const glm::vec3 mixed = glm::mix(glm::vec3(lum), glm::vec3(c.r, c.g, c.b), sat);
+    return glm::vec4(glm::vec3(0.03f) + mixed * 0.95f, c.a);
+}
+
 } // namespace
 
 bool Renderer::init() {
@@ -293,7 +300,10 @@ void Renderer::shutdown() {
 }
 
 void Renderer::draw(const gs::World& world, const Camera& cam, int fbw, int fbh,
-                    const GridConfig& grid, std::uint64_t selectedId, std::uint64_t hoverId) {
+                    const GridConfig& grid, std::uint64_t selectedId, std::uint64_t hoverId,
+                    const ConicOverlay* conic) {
+    // Deep indigo-charcoal backdrop, slightly lifted so it never crushes to pure black.
+    glClearColor(0.043f, 0.055f, 0.090f, 1.0f);
     glViewport(0, 0, fbw, fbh);                          // every frame → resize-safe
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     const float aspect = fbh > 0 ? float(fbw) / float(fbh) : 1.0f;
@@ -309,9 +319,11 @@ void Renderer::draw(const gs::World& world, const Camera& cam, int fbw, int fbh,
     drawTrails(world, cam, aspect);
     drawGlow(world, cam, aspect);                        // halo behind the body itself
     drawBodies(world, cam, aspect);
+    if (conic) drawConic(cam, aspect, *conic);
     if (hoverId != 0 && hoverId != selectedId)
-        drawRing(world, cam, aspect, hoverId, glm::vec4(0.55f, 0.85f, 1.0f, 0.55f), 1.35f);
-    drawRing(world, cam, aspect, selectedId, glm::vec4(1.0f, 0.85f, 0.2f, 1.0f), 1.6f);
+        drawRing(world, cam, aspect, hoverId, glm::vec4(0.55f, 0.60f, 0.70f, 0.45f), 1.35f, false);
+    // Violet reserved for annotation, dashed so selection never relies on colour alone.
+    drawRing(world, cam, aspect, selectedId, glm::vec4(0.725f, 0.651f, 1.0f, 0.95f), 1.6f, true);
 }
 
 void Renderer::drawStarfield(const Camera& cam, float aspect) {
@@ -375,7 +387,8 @@ void Renderer::drawBodies(const gs::World& world, const Camera& cam, float aspec
         auto it = gpu_.find(b.id);
         if (it == gpu_.end()) continue;
         glUniform1i(uBody_.glow, b.glow ? 1 : 0);
-        glUniform4f(uBody_.objectColor, b.color.r, b.color.g, b.color.b, b.color.a);
+        const glm::vec4 toned = filmGradeColor(b.color, b.glow);
+        glUniform4f(uBody_.objectColor, toned.r, toned.g, toned.b, toned.a);
         const glm::vec3 units = glm::vec3(b.position) / float(UNIT);
         setMats(uBody_.model, uBody_.view, uBody_.proj, cam, aspect,
                 glm::translate(glm::mat4(1.0f), units));
@@ -429,7 +442,7 @@ void Renderer::drawGrid(const GridConfig& grid, const gs::World& world, const Ca
     glUseProgram(progBody_);
     glUniform1i(uBody_.isGrid, 1);
     glUniform1i(uBody_.glow, 0);
-    glUniform4f(uBody_.objectColor, 0.42f, 0.62f, 0.85f, 0.30f);   // cool blueprint grid
+    glUniform4f(uBody_.objectColor, 0.36f, 0.45f, 0.62f, 0.22f);   // restrained blueprint ink
     setMats(uBody_.model, uBody_.view, uBody_.proj, cam, aspect, glm::mat4(1.0f));
 
     glEnable(GL_POLYGON_OFFSET_FILL);
@@ -474,7 +487,7 @@ void Renderer::drawTrails(const gs::World& world, const Camera& cam, float aspec
 }
 
 void Renderer::drawRing(const gs::World& world, const Camera& cam, float aspect,
-                        std::uint64_t id, const glm::vec4& color, float ringScale) {
+                        std::uint64_t id, const glm::vec4& color, float ringScale, bool dashed) {
     if (id == 0) return;
     const gs::Body* sel = nullptr;
     for (const auto& b : world.bodies) if (b.id == id) { sel = &b; break; }
@@ -485,9 +498,10 @@ void Renderer::drawRing(const gs::World& world, const Camera& cam, float aspect,
     const glm::vec3 r = cam.right();
     const glm::vec3 u = cam.up();
     ring_.clear();
-    const int N = 48;
+    const int N = 64;
     static const float PI = 3.14159265358979323846f;
     for (int i = 0; i < N; ++i) {
+        if (dashed && (i % 2 == 1)) continue;
         const float a0 = 2.0f * PI * float(i) / float(N);
         const float a1 = 2.0f * PI * float(i + 1) / float(N);
         const glm::vec3 p0 = c + (r * std::cos(a0) + u * std::sin(a0)) * ringR;
@@ -503,6 +517,30 @@ void Renderer::drawRing(const gs::World& world, const Camera& cam, float aspect,
     glBindBuffer(GL_ARRAY_BUFFER, gridVbo_);
     glBufferData(GL_ARRAY_BUFFER, ring_.size() * sizeof(float), ring_.data(), GL_DYNAMIC_DRAW);
     glDrawArrays(GL_LINES, 0, GLsizei(ring_.size() / 3));
+    glBindVertexArray(0);
+}
+
+void Renderer::drawConic(const Camera& cam, float aspect, const ConicOverlay& conic) {
+    if (conic.points.size() < 2) return;
+    ring_.clear();
+    ring_.reserve(conic.points.size() * 3);
+    for (const auto& p : conic.points) {
+        const glm::vec3 u = glm::vec3(conic.origin + p) / float(gs::UNIT);
+        ring_.insert(ring_.end(), {u.x, u.y, u.z});
+    }
+    glUseProgram(progBody_);
+    glUniform1i(uBody_.isGrid, 1);
+    glUniform1i(uBody_.glow, 0);
+    glUniform4f(uBody_.objectColor, 0.725f, 0.651f, 1.0f, 0.85f);
+    setMats(uBody_.model, uBody_.view, uBody_.proj, cam, aspect, glm::mat4(1.0f));
+    glBindVertexArray(gridVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, gridVbo_);
+    glBufferData(GL_ARRAY_BUFFER, ring_.size() * sizeof(float), ring_.data(), GL_DYNAMIC_DRAW);
+    GLfloat prevWidth = 1.0f;
+    glGetFloatv(GL_LINE_WIDTH, &prevWidth);
+    glLineWidth(2.0f);
+    glDrawArrays(GL_LINE_STRIP, 0, GLsizei(ring_.size() / 3));
+    glLineWidth(prevWidth);
     glBindVertexArray(0);
 }
 

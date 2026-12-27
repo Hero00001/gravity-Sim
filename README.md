@@ -16,11 +16,13 @@ It started with the embarrassingly basic question of whether I could even get a 
 - **Momentum-conserving merges** — when two bodies overlap they coalesce into one: mass and momentum are conserved, density is mass-weighted, and the larger body's colour survives.
 - **Barnes-Hut O(n log n) gravity** — for more than 64 bodies an octree approximation replaces the O(n²) all-pairs sum, with θ = 0.5 and a cross-checked, sub-1% error against the exact solver (CTest #11).
 - **3D free-fly camera** — WASD to move, right-drag to look, scroll to zoom. Fly speed scales with your distance from the origin, so navigation feels the same in every scene.
-- **Spawn, select, follow, grab & fling** — left-click empty space drops a new body where you clicked; left-click a body selects it (a yellow ring marks it); hover highlights what's under the cursor; drag a body to grab and reposition it, and release to fling it with the pointer's velocity.
+- **Spawn, select, follow, grab & fling** — left-click empty space drops a new body where you clicked; left-click a body selects it (a dashed violet ring marks it); hover highlights what's under the cursor; drag a body to grab and reposition it, and release to fling it with the pointer's velocity.
 - **Space-time grid** — a wireframe grid whose height dips into a smooth potential well around each body (depth proportional to its Schwarzschild radius, width scaled to the scene), so heavy objects visibly "sink" the sheet. Modes: **bend**, **flat**, or **off**.
 - **Layered space backdrop** — a deep-space clear colour, a 1600-star background that rides with the camera, and additive glow halos around self-luminous bodies. 4× MSAA and vsync are on by default.
-- **In-window HUD** — rendered with `stb_easy_font` over translucent panels: FPS, mission time, time-scale, body count, current scene, trail length, and selected-body readouts (mass, speed, distance). Toggle with **H**.
-- **Built-in controls overlay** — shown for the first ~14 s and recalled any time with **F1**, so the sim is usable without reading this file.
+- **Instrument UI (Dear ImGui + ImPlot, IBM Plex fonts)** — an Explore / Lab / Validate mode bar over one shared world, collapsible scene and body drawers, and a live ImPlot dock for energy and angular momentum drift, separation, and speed. Selection uses a dashed violet ring plus the rare annotation colour so it never relies on colour alone. Toggle panels with **H**.
+- **Launch helpers** — a predicted two-body conic preview while placing, circular and escape velocity snaps (**C** / **E**), and live orbital elements (`a`, `e`, `i`, `T`) with a warning when third-body perturbation makes the two-body estimate unreliable.
+- **Measurement tools** — energy and angular momentum computed with the same Plummer softening as the force solver, current and maximum relative drift readouts, and CSV export (saved to `%APPDATA%\Sadim\diagnostics.csv`).
+- **Onboarding and honest labels** — a dismissible three-step getting-started ribbon (remembered across launches), the full key reference behind **F1**, and an explicit label on the bent grid that its depth is exaggerated and not general relativity. **Lab** mode defaults the grid to flat.
 - **Time controls** — pause/step (**P** / **.**), and a geometric time-scale dial (**=** speeds up by ×√10, **−** slows by /√10, **0** returns to real time). Useful for watching a solar system tick in seconds or a galaxy drift for millennia.
 - **Preset scenes** — four one-key systems: **1** Solar System, **2** Binary Stars, **3** Slingshot, **4** Chaos disk.
 - **Save / load / reset** — **F5** quicksaves the current world to `%APPDATA%\Sadim\quicksave.gsim`, **F9** reloads it, **F10** snaps back to the preset/loaded state you started from. Scenes use a plain-text `.gsim` format; a failed save or load is written to `%LOCALAPPDATA%\Sadim\sadim.log` (or `sadim.log` beside the exe if `%LOCALAPPDATA%` is unavailable).
@@ -32,7 +34,7 @@ It started with the embarrassingly basic question of whether I could even get a 
 - A C++20 compiler — Visual Studio 2022 (verified) or MinGW-w64 (MSYS2)
 - An OpenGL 3.3 capable GPU / driver
 
-GLFW, GLEW and GLM are **vendored** in `third_party/`, so there is nothing to install before building — the project uses those copies directly.
+GLFW, GLEW, GLM, Dear ImGui, ImPlot, and IBM Plex fonts are **vendored** in `third_party/`, so there is nothing to install before building — the project uses those copies directly.
 
 ## Building
 
@@ -50,7 +52,7 @@ cmake -S . -B build -G "MinGW Makefiles"
 cmake --build build
 ```
 
-The build copies `glfw3.dll` and `glew32.dll` next to the executable automatically. To run the sim:
+The build copies `glfw3.dll` and `glew32.dll`, the `fonts/` and `assets/` folders, and `NOTICES.md` next to the executable automatically. To run the sim:
 
 ```bat
 build\Debug\sadim.exe
@@ -58,7 +60,7 @@ build\Debug\sadim.exe
 
 (With the MinGW generator the executable is at `build\sadim.exe`.)
 
-The app launches straight into the **Solar System** preset and is already running — press **P** to pause. A controls overlay is shown for the first ~14 seconds (recall it any time with **F1**).
+The app launches straight into the **Solar System** preset with a short getting-started ribbon you can dismiss (it stays dismissed on later launches). Press **F1** any time for the full key reference.
 
 ## Controls
 
@@ -74,7 +76,7 @@ The app launches straight into the **Solar System** preset and is already runnin
 | Right-click hold (while placing) | Grow the new body's mass |
 | Left release (while placing) | Drop the body into the world |
 | Esc (while placing) | Cancel the placement |
-| Left click (on a body) | Select it (yellow ring) |
+| Left click (on a body) | Select it (dashed violet ring) |
 | Drag (on a body) | Grab and move it; release to fling with pointer velocity |
 | **F** | Toggle camera follow on the selected body |
 | Delete | Remove the selected body |
@@ -82,8 +84,9 @@ The app launches straight into the **Solar System** preset and is already runnin
 | **.** (period) | Single-step the physics while paused |
 | **=** / **−** | Increase / decrease the time scale (×√10 steps) |
 | **0** | Reset the time scale to real time (×1) |
-| **H** | Toggle the HUD |
-| **F1** | Toggle the controls overlay |
+| **C** / **E** | Snap launch or selected body to circular / escape speed around its dominant attractor |
+| **H** | Hide / show instrument panels |
+| **F1** | Toggle the full key reference |
 | **[** / **]** | Decrease / increase trail length |
 | **F5** / **F9** / **F10** | Quicksave / quickload / reset to snapshot |
 | **Q** | Quit |
@@ -137,39 +140,55 @@ sadim/
 ├── src/
 │   ├── app/
 │   │   ├── main.cpp          # GLFW window, callback wiring, main loop
-│   │   ├── input.cpp/.hpp    # camera, spawn/select/follow/grab, presets, save/load
+│   │   ├── input.cpp/.hpp    # camera, spawn/select/follow/grab, presets, save/load, velocity snaps
+│   │   ├── event_queue.cpp/.hpp # buffered GLFW events routed after ImGui capture checks
 │   │   └── glfw_seam.hpp     # IGlfwBackend / RealGlfwBackend / FakeGlfwBackend
 │   ├── core/
 │   │   ├── logger.cpp/.hpp   # append-only UTF-8 log + GLFW error sink
 │   │   └── paths.cpp/.hpp    # exe dir, %LOCALAPPDATA%, %APPDATA% resolution
 │   ├── render/
-│   │   ├── renderer.cpp/.hpp  # starfield, grid, trails, glow halos, bodies, rings
+│   │   ├── renderer.cpp/.hpp  # starfield, grid, trails, glow halos, bodies, conic & selection overlays
 │   │   ├── mesh.cpp/.hpp      # sphere mesh generation
 │   │   ├── grid.cpp/.hpp      # grid geometry + spacetime well displacement
-│   │   ├── hud.cpp/.hpp       # stb_easy_font overlay with backing panels
 │   │   ├── camera.hpp         # fly/follow camera
+│   ├── ui/
+│   │   ├── ui.cpp/.hpp        # ImGui instrument panels, modes, ribbon, toasts, CSV button
+│   │   ├── plots.cpp/.hpp     # ImPlot live drift / separation / speed tabs
+│   │   ├── theme.cpp/.hpp     # observatory palette and film-graded body colours
+│   │   ├── fonts.cpp/.hpp     # IBM Plex TTF atlas + Arabic wordmark texture
+│   │   └── gl_state.cpp/.hpp  # RAII guard around OpenGL state shared with ImGui
 │   ├── physics/
 │   │   ├── world.cpp/.hpp     # body store, leapfrog step, merges, accelerations
 │   │   ├── force_model.hpp    # IForceModel / IIntegrator seams
 │   │   ├── scene.cpp/.hpp     # presets, save/load (.gsim v2), snapshot apply
 │   │   ├── barnes_hut.cpp/.hpp# octree + O(n log n) acceleration
+│   │   ├── diagnostics.cpp/.hpp # Plummer-consistent E/L drift history + CSV export
+│   │   ├── orbital_elements.cpp/.hpp # two-body elements, conic preview, velocity snaps
 │   │   ├── body.hpp           # Body struct (mass, density, colour, trail)
 │   │   ├── constants.hpp      # G, UNIT, etc.
 ├── tests/
 │   ├── test_physics.cpp       # leapfrog, softness, merges, scenes, Barnes-Hut cross-check
 │   ├── test_render.cpp        # mesh / grid geometry checks
-│   └── test_input.cpp         # headless input state machine, focus recovery
+│   ├── test_input.cpp         # headless input state machine, focus recovery
+│   ├── test_diagnostics.cpp   # softened energy consistency, drift bounds, CSV validation
+│   ├── test_elements.cpp      # orbital elements, conic preview vs World, velocity snaps
+│   ├── test_event_queue.cpp   # UI-vs-canvas input routing and drag release delivery
+│   └── test_camera_framing.cpp # all four presets inside the camera frustum
 ├── third_party/
 │   ├── glm/                   # GLM — header-only math library
 │   ├── glew/                  # GLEW — headers + x64 DLL / import lib
 │   ├── glfw/                  # GLFW 3.4 — headers + x64 DLL / import lib
+│   ├── imgui/                 # Dear ImGui 1.91.8 + GLFW / OpenGL3 backends
+│   ├── implot/                # ImPlot 0.16 — live 2D plots
+│   ├── fonts/                 # IBM Plex Sans / Mono (SIL OFL 1.1)
+│   ├── assets/                # pre-rendered Arabic wordmark PNG
 │   └── NOTICES.md             # aggregated third-party licence notices
 └── .vscode/                  # Build / run tasks for VS Code
 ```
 
 ## Tests
 
-The project ships three CTest suites:
+The project ships seven CTest suites:
 
 ```bat
 ctest --test-dir build --build-config Debug
@@ -178,6 +197,10 @@ ctest --test-dir build --build-config Debug
 - **physics** — frame-rate independence, sub-step clamping, pause determinism, softening safety, the canonical pair-softening formula, orbit closure, momentum conservation, momentum-conserving merges, ghost-body isolation, energy boundedness, trail ring behaviour, preset sanity, scene round-trip byte-equality, exact time-scale fast-forward at 30/60/240 fps, the scene visual floor (and its compressive size ordering), solver-softening consistency between the direct and octree paths, solver-switch continuity at 65 bodies, and the Barnes-Hut vs direct-solver cross-check (< 1% max relative error, θ = 0.5).
 - **render** — mesh and grid geometry sanity, immutable/pure grid displacement, and that the spacetime well is both visible and localized (a well, not a global tilt).
 - **input** — headless (no GLFW link) checks for input mode reset on preset load, quickload and snapshot reset, focus-loss recovery, RMB look suppression while grabbing, and deterministic camera movement through `FakeGlfwBackend`.
+- **diagnostics** — finite-difference check that `-grad U` matches the softened force, 10,000-step energy and angular momentum drift bounds, ghost/grab/ill-conditioned-baseline flags, and CSV metadata and finiteness across all four presets.
+- **elements** — circular, elliptical and inclined two-body elements, dominant attractor switching, velocity snaps, and conic preview matching the Plummer-softened trajectory (stationary and moving primaries).
+- **event_queue** — UI mouse/keyboard capture never spawning or grabbing bodies, canvas drag release delivered after the pointer enters a panel, and focus-loss cleanup.
+- **camera_framing** — all four presets project inside the camera frustum after `frameScene()`.
 
 ## Known limitations & possible improvements
 
@@ -185,7 +208,6 @@ Limitations:
 
 - Single-threaded and CPU-only; Barnes-Hut keeps hundreds of bodies smooth but a million-body galaxy would need a GPU port.
 - The grid "bending" is an approximation drawn for effect, not actual general relativity — its *shape* follows a potential well and its *depth* tracks mass, but the absolute depth is exaggerated so it is visible at all.
-- The HUD uses `stb_easy_font`, a deliberately blocky vector font (it needs no font file and no texture). It is legible but not typographically refined.
 - Looking around requires holding a mouse button (right or middle), because the cursor must stay visible for click-targeting.
 - The build scripts and prebuilt libraries target x64 Windows.
 - Quicksave is a single slot (`%APPDATA%\Sadim\quicksave.gsim`); there is no named-slot save browser yet.
@@ -193,11 +215,10 @@ Limitations:
 
 Things I'd love to try next:
 
-- A proper bitmap/truetype font atlas for the HUD instead of `stb_easy_font`.
 - A real Schwarzschild-embedding grid mode alongside the current visual one.
 - Named save slots and a simple scene browser.
 - A GPU (compute-shader) Barnes-Hut pass for true large-N scales.
-- Custom orbit-insertion tools (e.g. "drop a body on a circular orbit around the selected body").
+- Guided physics experiments with T² vs a³ fitting and deterministic replay.
 
 ## Credits
 
@@ -205,7 +226,10 @@ Things I'd love to try next:
 - [GLFW](https://www.glfw.org/) — zlib license (see `third_party/glfw/LICENSE.md`)
 - [GLEW](https://glew.sourceforge.net/) — BSD-style license (see `third_party/glew/LICENSE.txt`)
 - [GLM](https://github.com/g-truc/glm) — Happy Bunny / MIT license (see `third_party/glm/copying.txt`)
-- [stb_easy_font](https://github.com/nothings/stb) — public domain (Sean Barrett), used for the HUD
+- [Dear ImGui](https://github.com/ocornut/imgui) — MIT license, UI panels
+- [ImPlot](https://github.com/epezent/implot) — MIT license, real-time plots
+- [IBM Plex Sans / Mono](https://www.ibm.com/plex/) — SIL Open Font License 1.1
+- [stb_image](https://github.com/nothings/stb) — public domain / MIT, wordmark texture loading
 
 Aggregated notices for the vendored libraries are in `third_party/NOTICES.md`.
 

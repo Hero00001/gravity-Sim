@@ -94,7 +94,7 @@ void test_mode_reset_on_scene_entry() {
     CHECK(f.input.placingId() != 0);
     CHECK(f.anyGhost());
 
-    // P0-2: preset key while placing must leave left-click working immediately.
+    // preset key while placing must leave left-click working immediately.
     f.load(2);
     CHECK(!f.input.isPlacing());
     CHECK(f.input.placingId() == 0);

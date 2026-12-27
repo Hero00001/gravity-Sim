@@ -1,45 +1,56 @@
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
+#include "app/event_queue.hpp"
 #include "app/glfw_seam.hpp"
 #include "app/input.hpp"
 #include "core/logger.hpp"
 #include "core/paths.hpp"
 #include "render/renderer.hpp"
-#include "render/mesh.hpp"
 #include "render/camera.hpp"
 #include "render/grid.hpp"
 #include "physics/constants.hpp"
-#include "render/hud.hpp"
-#include <string>
-#include <cmath>
+#include "physics/diagnostics.hpp"
+#include "physics/orbital_elements.hpp"
+#include "ui/gl_state.hpp"
+#include "ui/ui.hpp"
+
+#include <algorithm>
 
 namespace {
-// Aggregates the per-run app state so GLFW callbacks can reach it via the global pointer.
+
 struct App {
     gs::World world;
     gs::render::Camera cam;
     gs::app::Input input;
-    gs::render::Hud hud;
+    gs::app::EventQueue events;
 };
 App* g_app = nullptr;
 
 void keyCb(GLFWwindow*, int key, int, int action, int mods) {
-    if (g_app) g_app->input.onKey(key, action, mods);
+    if (g_app) g_app->events.pushKey(key, action, mods);
 }
 void mouseBtnCb(GLFWwindow*, int button, int action, int) {
-    if (g_app) g_app->input.onMouseButton(button, action);
+    if (g_app) g_app->events.pushMouseButton(button, action);
 }
 void cursorCb(GLFWwindow*, double x, double y) {
-    if (g_app) g_app->input.onCursor(x, y);
+    if (g_app) g_app->events.pushCursor(x, y);
 }
-void scrollCb(GLFWwindow*, double, double y) {
-    if (g_app) g_app->input.onScroll(y);
+void scrollCb(GLFWwindow*, double x, double y) {
+    if (g_app) g_app->events.pushScroll(x, y);
 }
 void focusCb(GLFWwindow*, int focused) {
-    if (!g_app) return;
-    if (focused == GLFW_TRUE) g_app->input.onFocusGained();
-    else                      g_app->input.onFocusLost();
+    if (g_app) g_app->events.pushFocus(focused == GLFW_TRUE);
 }
+void charCb(GLFWwindow*, unsigned int c) {
+    if (g_app) g_app->events.pushChar(c);
+}
+
+const gs::Body* findBody(const gs::World& w, std::uint64_t id) {
+    for (const auto& b : w.bodies)
+        if (b.id == id) return &b;
+    return nullptr;
+}
+
 } // namespace
 
 int main() {
@@ -54,7 +65,6 @@ int main() {
         GS_LOG_ERROR("glfwInit failed");
         return 1;
     }
-    // 4x MSAA for smooth sphere/grid edges (silently falls back if unsupported).
     glfwWindowHint(GLFW_SAMPLES, 4);
     GLFWwindow* win = glfwCreateWindow(1280, 800, "سديم — Newtonian Gravity Lab", nullptr, nullptr);
     if (!win) {
@@ -63,7 +73,7 @@ int main() {
         return 1;
     }
     glfwMakeContextCurrent(win);
-    glfwSwapInterval(1);                       // vsync: stable ~60 fps + no GPU spin
+    glfwSwapInterval(1);
     glewExperimental = GL_TRUE;
     if (glewInit() != GLEW_OK) {
         GS_LOG_ERROR("glewInit failed");
@@ -71,7 +81,7 @@ int main() {
         glfwTerminate();
         return 1;
     }
-    glClearColor(0.016f, 0.020f, 0.031f, 1.0f);  // deep space, not pure black
+    glClearColor(0.043f, 0.055f, 0.090f, 1.0f);
     glEnable(GL_MULTISAMPLE);
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
@@ -79,9 +89,6 @@ int main() {
 
     App app;
     g_app = &app;
-
-    // Start with a preset loaded and wire input to the app state.
-    // and load preset 1 (Solar System), which also auto-frames the camera.
     app.input.bind(&app.world, &app.cam);
     app.input.loadPreset(1);
 
@@ -91,10 +98,8 @@ int main() {
     glfwSetCursorPosCallback(win, cursorCb);
     glfwSetScrollCallback(win, scrollCb);
     glfwSetWindowFocusCallback(win, focusCb);
-    // Visible cursor: screen-space picking (select / grab / place) needs real window
-    // coordinates. GLFW_CURSOR_DISABLED reports an *unbounded* virtual position, which
-    // made every click miss its target and spawn a body instead. Looking around is now
-    // a held RMB (or MMB) drag — see input.cpp.
+    glfwSetCharCallback(win, charCb);
+    // Keep the cursor visible for screen-space picking; looking around is a held right-drag.
     glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     gs::app::RealGlfwBackend backend(win);
 
@@ -106,74 +111,95 @@ int main() {
         glfwTerminate();
         return 1;
     }
-    if (!app.hud.init()) {
-        GS_LOG_ERROR("hud.init failed");
+
+    gs::ui::SadimUi ui;
+    if (!ui.init(win)) {
+        GS_LOG_ERROR("ui.init failed");
+        ui.shutdown();
         renderer.shutdown();
         g_app = nullptr;
         glfwDestroyWindow(win);
         glfwTerminate();
         return 1;
     }
-    GS_LOG_INFO("renderer and HUD initialized");
+    GS_LOG_INFO("renderer and instrument UI initialized");
 
-    double last = glfwGetTime();                          // first-frame guard
+    gs::Diagnostics diag;
+    gs::DiagnosticConfig diagCfg;
+    diagCfg.maxHistory = 2000;
+    diag.begin(app.world, 0, diagCfg);
+    double lastSimTime = app.world.simTime;
+    std::uint64_t lastSceneEpoch = app.input.sceneEpoch();
+    double sampleAccum = 0.0;
+
+    double last = glfwGetTime();
     while (!glfwWindowShouldClose(win)) {
         const double now = glfwGetTime();
         const double fd = now - last;
         last = now;
 
-        int fbw, fbh;
+        int fbw = 1280, fbh = 800;
         glfwGetFramebufferSize(win, &fbw, &fbh);
 
-        gs::app::InputContext ctx{&app.world, &app.cam, fd, fbw, fbh};
+        // Feed buffered GLFW events to ImGui first so NewFrame() processes this frame's
+        // input and computes capture flags. Only non-captured events then reach the canvas.
+        ui.feedImGuiEvents(win, app.events.pending());
+        ui.beginFrame();
+        app.events.dispatch(app.input, ui.wantsMouse(), ui.wantsKeyboard());
+
+        gs::app::InputContext ctx{&app.world, &app.cam, fd, fbw, fbh, !ui.wantsKeyboard()};
         app.input.update(backend, ctx);
         if (app.input.quitRequested) glfwSetWindowShouldClose(win, GLFW_TRUE);
 
         app.world.advance(fd);
 
-        gs::render::HudData hd;
-        hd.fbw = fbw; hd.fbh = fbh;
-        hd.fps = float(1.0 / std::max(fd, 1e-3));
-        hd.simTime = app.world.simTime;
-        hd.timeScale = app.world.timeScale;
-        hd.paused = app.world.paused;
-        hd.bodyCount = int(app.world.bodies.size());
-        hd.sceneName = app.input.sceneName();
-        hd.hudVisible = app.input.hudVisible();
-        hd.helpVisible = app.input.helpVisible();
-        hd.following = app.input.isFollowing();
-        hd.trailCap = app.input.trailCap();
-        {
-            const auto sid = app.input.selectedId();
-            if (sid != 0) {
-                for (const auto& b : app.world.bodies) {
-                    if (b.id != sid) continue;
-                    hd.hasSelection = true; hd.selId = b.id;
-                    hd.selMass = b.mass;
-                    hd.selSpeed = glm::length(b.velocity) / 1000.0;     // km/s
-                    double maxm = -1.0; const gs::Body* heavy = nullptr;
-                    for (const auto& o : app.world.bodies)
-                        if (!o.ghost && o.mass > maxm) { maxm = o.mass; heavy = &o; }
-                    if (heavy && heavy->id != b.id)
-                        hd.selDist = glm::length(b.position - heavy->position) / 1000.0;  // km
-                    break;
+        if (app.input.sceneEpoch() != lastSceneEpoch || app.world.simTime < lastSimTime) {
+            diag.begin(app.world, app.input.selectedId(), diagCfg);
+            lastSceneEpoch = app.input.sceneEpoch();
+        }
+        lastSimTime = app.world.simTime;
+        sampleAccum += fd;
+        if (sampleAccum >= 0.08) {
+            sampleAccum = 0.0;
+            diag.sample(app.world, app.input.selectedId());
+        }
+
+        gs::render::ConicOverlay conic;
+        gs::render::ConicOverlay* conicPtr = nullptr;
+        if (app.input.isPlacing()) {
+            if (const gs::Body* ghost = findBody(app.world, app.input.placingId())) {
+                gs::OrbitalAnalyzer analyzer;
+                const auto pred = analyzer.predict(app.world, *ghost);
+                if (pred.valid) {
+                    conic.points = pred.points;
+                    // predict() returns primary-relative positions; anchor them on the primary.
+                    const auto pid = analyzer.dominantAttractor(app.world, ghost->id);
+                    if (const gs::Body* primary = findBody(app.world, pid))
+                        conic.origin = primary->position;
+                    conicPtr = &conic;
                 }
-            }
-            if (app.input.isPlacing()) {
-                hd.placing = true;
-                for (const auto& b : app.world.bodies)
-                    if (b.id == app.input.placingId()) { hd.placeMass = b.mass; break; }
             }
         }
 
-        renderer.draw(app.world, app.cam, fbw, fbh, app.input.gridConfig(),
-                      app.input.selectedId(), app.input.hoverId());
-        app.hud.draw(hd);
+        {
+            gs::ui::GlStateGuard guard;
+            renderer.draw(app.world, app.cam, fbw, fbh, app.input.gridConfig(),
+                          app.input.selectedId(), app.input.hoverId(), conicPtr);
+        }
+
+        gs::ui::UiContext uiCtx{&app.world, &app.input, &app.cam, &diag, float(1.0 / std::max(fd, 1e-3))};
+        ui.draw(uiCtx);
+        {
+            gs::ui::GlStateGuard guard;
+            ui.endFrame();
+        }
+
         glfwSwapBuffers(win);
         glfwPollEvents();
     }
+
     GS_LOG_INFO("sadim shutting down normally");
-    app.hud.shutdown();
+    ui.shutdown();
     renderer.shutdown();
     g_app = nullptr;
     glfwDestroyWindow(win);

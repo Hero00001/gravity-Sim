@@ -301,7 +301,7 @@ static std::string readAllBytes(const std::filesystem::path& p) {
 }
 
 static void test_scene_roundtrip() {
-    // Spec CTest #10: Scene save -> load -> save is byte-identical.
+    // Scene save -> load -> save is byte-identical.
     const std::string pa = tempScenePath("sadim_scene_rt_a.gsim").string();
     const std::string pb = tempScenePath("sadim_scene_rt_b.gsim").string();
     gs::Scene s = gs::makeChaos();           // randomized but seed-fixed
@@ -486,7 +486,7 @@ static void test_time_scale_exact_at_low_fps() {
 }
 
 static void test_barnes_hut_matches_direct() {
-    // Spec CTest #11: Barnes-Hut vs direct solver, max relative error < 1% on 100 bodies.
+    // Barnes-Hut vs direct solver, max relative error < 1% on 100 bodies.
     //
     // A monopole Barnes-Hut tree at theta=0.5 is known to keep the *worst-case* body error
     // well under 1% on well-spread, low-discrepancy point sets, while genuinely clustered

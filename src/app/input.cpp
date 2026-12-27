@@ -75,12 +75,14 @@ void Input::update(IGlfwBackend& backend, InputContext& ctx) {
     // the Solar System (≈1e6 units out) must not take minutes, while nudging around the
     // Chaos disk (≈2e4 units) must not teleport.
     const float speed = std::max(5000.0f, 0.5f * glm::length(cam_->pos)) * float(ctx.frameDelta);
-    if (backend.getKey(GLFW_KEY_W) == GLFW_PRESS) cam_->pos += speed * cam_->front();
-    if (backend.getKey(GLFW_KEY_S) == GLFW_PRESS) cam_->pos -= speed * cam_->front();
-    if (backend.getKey(GLFW_KEY_A) == GLFW_PRESS) cam_->pos -= speed * cam_->right();
-    if (backend.getKey(GLFW_KEY_D) == GLFW_PRESS) cam_->pos += speed * cam_->right();
-    if (backend.getKey(GLFW_KEY_SPACE) == GLFW_PRESS) cam_->pos += speed * cam_->up();
-    if (backend.getKey(GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) cam_->pos -= speed * cam_->up();
+    if (ctx.allowCameraKeys) {
+        if (backend.getKey(GLFW_KEY_W) == GLFW_PRESS) cam_->pos += speed * cam_->front();
+        if (backend.getKey(GLFW_KEY_S) == GLFW_PRESS) cam_->pos -= speed * cam_->front();
+        if (backend.getKey(GLFW_KEY_A) == GLFW_PRESS) cam_->pos -= speed * cam_->right();
+        if (backend.getKey(GLFW_KEY_D) == GLFW_PRESS) cam_->pos += speed * cam_->right();
+        if (backend.getKey(GLFW_KEY_SPACE) == GLFW_PRESS) cam_->pos += speed * cam_->up();
+        if (backend.getKey(GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) cam_->pos -= speed * cam_->up();
+    }
 
     // RMB mass growth while placing (single growth path).
     if (mode_ == Mode::Placing && rmbHeld_) {
@@ -112,10 +114,19 @@ void Input::update(IGlfwBackend& backend, InputContext& ctx) {
 
     // Hover feedback: what is under the cursor right now (skipped while busy).
     hoverId_ = (mode_ == Mode::Idle && !grabbing_) ? pickBody(lastX_, lastY_) : 0;
+}
 
-    // Show the controls overlay for the first ~14 s, then get out of the way (F1 recalls).
-    appTime_ += ctx.frameDelta;
-    if (!helpAutoHidden_ && appTime_ > 14.0) { helpVisible_ = false; helpAutoHidden_ = true; }
+bool Input::snapVelocity(gs::SnapKind kind) {
+    if (!world_) return false;
+    const std::uint64_t target = (mode_ == Mode::Placing) ? placingId_ : selectedId_;
+    if (target == 0) return false;
+    for (auto& b : world_->bodies) {
+        if (b.id == target) {
+            OrbitalAnalyzer analyzer;
+            return analyzer.snapVelocity(b, *world_, kind);
+        }
+    }
+    return false;
 }
 
 void Input::onCursor(double x, double y) {
@@ -321,11 +332,12 @@ void Input::onKey(int key, int action, int) {
         world_->timeScale = 1.0;
     // H toggles the HUD.
     if (key == GLFW_KEY_H && action == GLFW_PRESS) hudVisible_ = !hudVisible_;
-    // F1 toggles the controls overlay.
-    if (key == GLFW_KEY_F1 && action == GLFW_PRESS) {
-        helpVisible_ = !helpVisible_;
-        helpAutoHidden_ = true;          // an explicit toggle wins over the auto-hide
-    }
+    // F1 toggles the full key reference.
+    if (key == GLFW_KEY_F1 && action == GLFW_PRESS) helpVisible_ = !helpVisible_;
+
+    // Snap launch speed: C circular orbit, E escape speed on the placing or selected body.
+    if (key == GLFW_KEY_C && action == GLFW_PRESS) (void)snapVelocity(gs::SnapKind::Circular);
+    if (key == GLFW_KEY_E && action == GLFW_PRESS) (void)snapVelocity(gs::SnapKind::Escape);
 
     // Preset scenes 1-4.
     if (action == GLFW_PRESS && key >= GLFW_KEY_1 && key <= GLFW_KEY_4)
@@ -407,7 +419,10 @@ void Input::loadPreset(int n) {
     if (!world_) return;
     gs::Scene s = gs::preset(n);
     if (s.bodies.empty()) return;
+    const bool wasPaused = world_->paused;
     gs::applySceneToWorld(*world_, s);
+    world_->paused = wasPaused;
+    ++sceneEpoch_;
     snapshot_ = s;
     sceneName_ = s.name;
     gridCfg_ = toGridConfig(s.grid);
@@ -418,12 +433,14 @@ void Input::loadPreset(int n) {
 
 bool Input::quicksave() {
     if (!world_) return false;
+    ++saveAttemptId_;
     const fs::path path = fs::path(quicksavePath());
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
     if (ec) {
         GS_LOG_ERROR("cannot create quicksave directory '" << path.parent_path().string()
                      << "': " << ec.message());
+        lastSaveOk_ = false;
         return false;
     }
     const gs::Scene s = gs::snapshotFromWorld(*world_, sceneName_,
@@ -431,40 +448,51 @@ bool Input::quicksave() {
     try {
         if (!gs::saveScene(s, path.string())) {
             GS_LOG_ERROR("cannot write quicksave '" << path.string() << "'");
+            lastSaveOk_ = false;
             return false;
         }
     } catch (const std::exception& e) {
         GS_LOG_ERROR("quicksave failed for '" << path.string() << "': " << e.what());
+        lastSaveOk_ = false;
         return false;
     }
     GS_LOG_INFO("quicksave written to '" << path.string() << "'");
+    lastSaveOk_ = true;
     return true;
 }
 
 bool Input::quickload() {
     if (!world_) return false;
+    ++saveAttemptId_;
     const fs::path path = fs::path(quicksavePath());
     try {
         gs::Scene s = gs::loadScene(path.string());
+        const bool wasPaused = world_->paused;
         gs::applySceneToWorld(*world_, s);
+        world_->paused = wasPaused;
+        ++sceneEpoch_;
         snapshot_ = s;
         sceneName_ = s.name;
         gridCfg_ = toGridConfig(s.grid);
         refRadiusUnits_ = s.refRadiusUnits;
         resetInteraction();
-        selectedId_ = 0;
         if (cam_) cam_->frameScene(s.refRadiusUnits);
         GS_LOG_INFO("quickload succeeded from '" << path.string() << "'");
+        lastSaveOk_ = true;
         return true;
     } catch (const std::exception& e) {
         GS_LOG_ERROR("quickload failed for '" << path.string() << "': " << e.what());
+        lastSaveOk_ = false;
         return false;
     }
 }
 
 void Input::resetToSnapshot() {
     if (!world_ || snapshot_.bodies.empty()) return;
+    const bool wasPaused = world_->paused;
     gs::applySceneToWorld(*world_, snapshot_);
+    world_->paused = wasPaused;
+    ++sceneEpoch_;
     sceneName_ = snapshot_.name;
     gridCfg_ = toGridConfig(snapshot_.grid);
     refRadiusUnits_ = snapshot_.refRadiusUnits;
