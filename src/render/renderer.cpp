@@ -2,11 +2,11 @@
 #include "render/grid.hpp"
 #include "render/mesh.hpp"
 #include "physics/constants.hpp"
+#include "core/logger.hpp"
 #include <GL/glew.h>
 #include <glm/gtc/type_ptr.hpp>
 #include <algorithm>
 #include <cmath>
-#include <iostream>
 #include <random>
 #include <unordered_set>
 
@@ -119,7 +119,7 @@ unsigned compile(unsigned type, const char* src) {
     if (!ok) {
         char log[512];
         glGetShaderInfoLog(s, 512, nullptr, log);
-        std::cerr << "shader compile failed: " << log << "\n";
+        GS_LOG_ERROR("shader compile failed: " << log);
         glDeleteShader(s);
         return 0;
     }
@@ -146,7 +146,7 @@ unsigned link(const char* vs, const char* fs) {
     if (!ok) {
         char log[512];
         glGetProgramInfoLog(p, 512, nullptr, log);
-        std::cerr << "shader link failed: " << log << "\n";
+        GS_LOG_ERROR("shader link failed: " << log);
         glDeleteProgram(p);
         return 0;
     }
@@ -180,7 +180,7 @@ bool Renderer::init() {
         return false;
     }
 
-    // Cache uniform locations once (spec #10): each program only ever references a fixed
+    // Cache uniform locations once: each program only ever references a fixed
     // set of uniforms, so querying them per frame is pure waste.
     uBody_.model       = glGetUniformLocation(progBody_, "model");
     uBody_.view        = glGetUniformLocation(progBody_, "view");
@@ -294,7 +294,7 @@ void Renderer::shutdown() {
 
 void Renderer::draw(const gs::World& world, const Camera& cam, int fbw, int fbh,
                     const GridConfig& grid, std::uint64_t selectedId, std::uint64_t hoverId) {
-    glViewport(0, 0, fbw, fbh);                          // every frame → resize-safe (bug 10)
+    glViewport(0, 0, fbw, fbh);                          // every frame → resize-safe
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     const float aspect = fbh > 0 ? float(fbw) / float(fbh) : 1.0f;
 

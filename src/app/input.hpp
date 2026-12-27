@@ -1,4 +1,6 @@
 #pragma once
+
+#include "app/glfw_seam.hpp"
 #include "physics/world.hpp"
 #include "physics/scene.hpp"
 #include "render/camera.hpp"
@@ -28,8 +30,15 @@ public:
     void onMouseButton(int button, int action);
     void onCursor(double x, double y);
     void onScroll(double yoffset);
-    void update(GLFWwindow* win, InputContext& ctx);   // polled every frame
+    void update(IGlfwBackend& backend, InputContext& ctx);   // polled every frame
     bool quitRequested = false;
+
+    // Single reset seam for scene entry and focus recovery.
+    void resetInteraction();
+    void onFocusLost();
+    void onFocusGained();
+    void reconcileHeldButtons(IGlfwBackend& backend);
+
     std::uint64_t selectedId() const { return selectedId_; }
     std::uint64_t hoverId() const { return hoverId_; }
     bool hudVisible() const { return hudVisible_; }
@@ -38,10 +47,16 @@ public:
     int trailCap() const { return int(kTrailCaps[trailCapIdx_]); }
     bool isPlacing() const { return mode_ == Mode::Placing; }
     std::uint64_t placingId() const { return placingId_; }
+    bool isGrabbing() const { return grabbing_; }
+    bool hasPendingPress() const { return pendingPress_; }
+    bool isLooking() const { return lookHeld_; }
 
-    // Scene-level accessors (spec #3 / #9). main.cpp reads these each frame.
+    // Scene-level accessors. main.cpp reads these each frame.
     void bind(gs::World* w, gs::render::Camera* c) { world_ = w; cam_ = c; }
-    void loadPreset(int n);                             // 1..4 (spec #3)
+    void loadPreset(int n);                             // 1..4
+    bool quicksave();                                   // F5
+    bool quickload();                                   // F9
+    void resetToSnapshot();                             // F10
     const gs::render::GridConfig& gridConfig() const { return gridCfg_; }
     const std::string& sceneName() const { return sceneName_; }
 
@@ -51,9 +66,11 @@ private:
     std::uint64_t placingId_ = 0;
     bool rmbHeld_ = false;
     bool lookHeld_ = false;                             // RMB/MMB drag = look around
+    bool focused_ = true;
+    bool needsReconcile_ = false;
     float lastX_ = 400.f, lastY_ = 300.f;
     bool firstMouse_ = true;
-    int trailCapIdx_ = 4;                               // 512
+    int trailCapIdx_ = 4;                               // 1024
     bool hudVisible_ = true;
     bool helpVisible_ = true;                           // F1; auto-hides after a while
     bool helpAutoHidden_ = false;
@@ -76,7 +93,7 @@ private:
     glm::vec3 grabPrevUnits_{0, 0, 0};
     glm::vec3 grabVelUnits_{0, 0, 0};                  // units/sec, smoothed
 
-    // scene-level state (spec #3 / #9)
+    // scene-level state
     gs::render::GridConfig gridCfg_;                   // current grid, mirrored for the renderer
     std::string sceneName_ = "Sandbox";
     gs::Scene snapshot_;                               // reset snapshot (taken at preset load / quickload)
@@ -86,10 +103,8 @@ private:
     void finishPlacing(bool cancel);
     std::uint64_t pickBody(float px, float py);
     glm::vec3 grabPlanePointUnits(float px, float py);
+    void dropGhostBodies();
 
-    void quicksave();                                  // F5
-    void quickload();                                  // F9
-    void resetToSnapshot();                            // F10
     static gs::render::GridConfig toGridConfig(const gs::SceneGrid& g);
     static gs::SceneGrid toSceneGrid(const gs::render::GridConfig& c);
     std::string quicksavePath() const;

@@ -1,4 +1,4 @@
-# Gravity Sim
+# سديم
 
 A 3D gravity sandbox written in C++20 and OpenGL 3.3. You drop bodies into space, give them a nudge, and watch real Newtonian gravity pull them around. A live wireframe grid bends around the heavy bodies — a rough, visual take on how mass warps spacetime — and you can pause, rewind, load preset systems, or fling a planet past a star with the mouse.
 
@@ -23,7 +23,7 @@ It started with the embarrassingly basic question of whether I could even get a 
 - **Built-in controls overlay** — shown for the first ~14 s and recalled any time with **F1**, so the sim is usable without reading this file.
 - **Time controls** — pause/step (**P** / **.**), and a geometric time-scale dial (**=** speeds up by ×√10, **−** slows by /√10, **0** returns to real time). Useful for watching a solar system tick in seconds or a galaxy drift for millennia.
 - **Preset scenes** — four one-key systems: **1** Solar System, **2** Binary Stars, **3** Slingshot, **4** Chaos disk.
-- **Save / load / reset** — **F5** quicksaves the current world to `scenes/quicksave.gsim`, **F9** reloads it, **F10** snaps back to the preset/loaded state you started from. Scenes use a plain-text `.gsim` format.
+- **Save / load / reset** — **F5** quicksaves the current world to `%APPDATA%\Sadim\quicksave.gsim`, **F9** reloads it, **F10** snaps back to the preset/loaded state you started from. Scenes use a plain-text `.gsim` format; a failed save or load is written to `%LOCALAPPDATA%\Sadim\sadim.log` (or `sadim.log` beside the exe if `%LOCALAPPDATA%` is unavailable).
 
 ## Requirements
 
@@ -53,10 +53,10 @@ cmake --build build
 The build copies `glfw3.dll` and `glew32.dll` next to the executable automatically. To run the sim:
 
 ```bat
-build\Debug\gravity_sim.exe
+build\Debug\sadim.exe
 ```
 
-(With the MinGW generator the executable is at `build\gravity_sim.exe`.)
+(With the MinGW generator the executable is at `build\sadim.exe`.)
 
 The app launches straight into the **Solar System** preset and is already running — press **P** to pause. A controls overlay is shown for the first ~14 seconds (recall it any time with **F1**).
 
@@ -111,32 +111,37 @@ The grid bending is a **visualization, not real general relativity**. The true p
 Scenes are plain text, one body per line, easy to read and diff:
 
 ```
-gsim 1
+gsim 2
 timescale 1e+06
-grid bend 500000 200
+grid bend 500000 40
 refradius 450000
-body px py pz vx vy vz mass density r g b a
+body px py pz vx vy vz mass density r_file cr cg cb ca [glow]
 ...
 ```
 
-- `gsim 1` — format version.
-- `timescale` — the time multiplier the scene was saved with.
-- `grid` — `bend|flat|off`, grid half-size (units), divisions.
-- `refradius` — the scene's framing radius (units); drives the camera framing and the visual body-size floor.
-- `body` — position (m), velocity (m/s), mass (kg), density (kg/m³), and RGBA colour (0–1).
+- `gsim 2` — format version written by the app; `gsim 1` files are still accepted.
+- `timescale` — the time multiplier the scene was saved with (finite, >= 0).
+- `grid` — `bend|flat|off`, grid half-size (units, > 0), divisions (>= 1).
+- `refradius` — the scene's framing radius (units, > 0); drives the camera framing and the visual body-size floor.
+- `body` — position (m), velocity (m/s), mass (kg), density (kg/m³), `r_file`, and RGBA colour (0–1). **`r_file` is derived from mass and density as `r = cbrt(3m / 4πρ)`, not an independent radius.** On load it is checked against that formula to `max(1e-6 · r, 1e-9)` and a mismatch is rejected with a line number.
+- `glow` — optional trailing literal token (allowed in both v1 and v2 files); marks a self-luminous body. Absent means false.
 
-Save → load → save is byte-identical (CTest #10).
+All numeric tokens are written with 17 significant digits, LF line endings and no trailing spaces. Save → load → save is byte-identical for all four presets, including glow. Load validation rejects missing grid lines, empty scenes, unknown tokens, non-finite values, non-positive masses/densities/radii, invalid grid settings and negative timescales.
 
 ## Project structure
 
 ```
-gravity_sim/
+sadim/
 ├── CMakeLists.txt            # Build script (vendored deps, MSVC + MinGW)
 ├── 3D_test.cpp               # Historical hello-world (not built; see "Why I built this")
 ├── src/
 │   ├── app/
 │   │   ├── main.cpp          # GLFW window, callback wiring, main loop
 │   │   ├── input.cpp/.hpp    # camera, spawn/select/follow/grab, presets, save/load
+│   │   └── glfw_seam.hpp     # IGlfwBackend / RealGlfwBackend / FakeGlfwBackend
+│   ├── core/
+│   │   ├── logger.cpp/.hpp   # append-only UTF-8 log + GLFW error sink
+│   │   └── paths.cpp/.hpp    # exe dir, %LOCALAPPDATA%, %APPDATA% resolution
 │   ├── render/
 │   │   ├── renderer.cpp/.hpp  # starfield, grid, trails, glow halos, bodies, rings
 │   │   ├── mesh.cpp/.hpp      # sphere mesh generation
@@ -145,23 +150,26 @@ gravity_sim/
 │   │   ├── camera.hpp         # fly/follow camera
 │   ├── physics/
 │   │   ├── world.cpp/.hpp     # body store, leapfrog step, merges, accelerations
-│   │   ├── scene.cpp/.hpp     # presets, save/load (.gsim), snapshot apply
+│   │   ├── force_model.hpp    # IForceModel / IIntegrator seams
+│   │   ├── scene.cpp/.hpp     # presets, save/load (.gsim v2), snapshot apply
 │   │   ├── barnes_hut.cpp/.hpp# octree + O(n log n) acceleration
 │   │   ├── body.hpp           # Body struct (mass, density, colour, trail)
 │   │   ├── constants.hpp      # G, UNIT, etc.
 ├── tests/
 │   ├── test_physics.cpp       # leapfrog, softness, merges, scenes, Barnes-Hut cross-check
 │   ├── test_render.cpp        # mesh / grid geometry checks
+│   └── test_input.cpp         # headless input state machine, focus recovery
 ├── third_party/
 │   ├── glm/                   # GLM — header-only math library
 │   ├── glew/                  # GLEW — headers + x64 DLL / import lib
-│   └── glfw/                  # GLFW 3.4 — headers + x64 DLL / import lib
+│   ├── glfw/                  # GLFW 3.4 — headers + x64 DLL / import lib
+│   └── NOTICES.md             # aggregated third-party licence notices
 └── .vscode/                  # Build / run tasks for VS Code
 ```
 
 ## Tests
 
-The project ships two CTest suites:
+The project ships three CTest suites:
 
 ```bat
 ctest --test-dir build --build-config Debug
@@ -169,6 +177,7 @@ ctest --test-dir build --build-config Debug
 
 - **physics** — frame-rate independence, sub-step clamping, pause determinism, softening safety, the canonical pair-softening formula, orbit closure, momentum conservation, momentum-conserving merges, ghost-body isolation, energy boundedness, trail ring behaviour, preset sanity, scene round-trip byte-equality, exact time-scale fast-forward at 30/60/240 fps, the scene visual floor (and its compressive size ordering), solver-softening consistency between the direct and octree paths, solver-switch continuity at 65 bodies, and the Barnes-Hut vs direct-solver cross-check (< 1% max relative error, θ = 0.5).
 - **render** — mesh and grid geometry sanity, immutable/pure grid displacement, and that the spacetime well is both visible and localized (a well, not a global tilt).
+- **input** — headless (no GLFW link) checks for input mode reset on preset load, quickload and snapshot reset, focus-loss recovery, RMB look suppression while grabbing, and deterministic camera movement through `FakeGlfwBackend`.
 
 ## Known limitations & possible improvements
 
@@ -179,7 +188,8 @@ Limitations:
 - The HUD uses `stb_easy_font`, a deliberately blocky vector font (it needs no font file and no texture). It is legible but not typographically refined.
 - Looking around requires holding a mouse button (right or middle), because the cursor must stay visible for click-targeting.
 - The build scripts and prebuilt libraries target x64 Windows.
-- Quicksave is a single slot (`scenes/quicksave.gsim`); there is no named-slot save browser yet.
+- Quicksave is a single slot (`%APPDATA%\Sadim\quicksave.gsim`); there is no named-slot save browser yet.
+- The app is a windowed (`/SUBSYSTEM:WINDOWS`) executable with no console; startup, GLFW, shader and save/load errors go to `%LOCALAPPDATA%\Sadim\sadim.log` (with `sadim.log` beside the exe as fallback).
 
 Things I'd love to try next:
 
@@ -194,7 +204,9 @@ Things I'd love to try next:
 - Code by [Hero00001](https://github.com/Hero00001)
 - [GLFW](https://www.glfw.org/) — zlib license (see `third_party/glfw/LICENSE.md`)
 - [GLEW](https://glew.sourceforge.net/) — BSD-style license (see `third_party/glew/LICENSE.txt`)
-- [GLM](https://github.com/g-truc/glm) — MIT license (see `third_party/glm/copying.txt`)
+- [GLM](https://github.com/g-truc/glm) — Happy Bunny / MIT license (see `third_party/glm/copying.txt`)
 - [stb_easy_font](https://github.com/nothings/stb) — public domain (Sean Barrett), used for the HUD
+
+Aggregated notices for the vendored libraries are in `third_party/NOTICES.md`.
 
 The project code itself currently has no license file — if you'd like to reuse or build on it, feel free to reach out.

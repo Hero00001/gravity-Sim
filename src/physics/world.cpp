@@ -6,10 +6,27 @@
 
 namespace gs {
 
-constexpr std::size_t kBarnesHutThreshold = 64;   // spec §4.7: direct below/at 64, BH above
+constexpr std::size_t kBarnesHutThreshold = 64;   // direct below/at 64, Barnes-Hut above
 
 double pairSoftening(const Body& a, const Body& b, const WorldConfig& cfg) {
     return pairSoftening(a, b, cfg.softeningFrac, cfg.softeningFloor);
+}
+
+std::vector<glm::dvec3> NewtonianForceModel::accelerations(
+    const std::vector<Body>& bodies, const WorldConfig& cfg) const {
+    const std::size_t n = bodies.size();
+    if (n < 2) return std::vector<glm::dvec3>(n, glm::dvec3(0.0));
+
+    // One canonical pair-softening for both paths, so the forces do not
+    // change when the solver swaps at the 64-body threshold. Barnes-Hut above it,
+    // exact O(n²) at or below.
+    if (n > kBarnesHutThreshold)
+        return barnesHutAccelerations(bodies, theta, cfg.softeningFrac, cfg.softeningFloor);
+    return directAccelerations(bodies, cfg.softeningFrac, cfg.softeningFloor);
+}
+
+void LeapfrogKDK::step(World& world, double dt) {
+    world.stepCore(dt);
 }
 
 std::uint64_t World::spawn(const Body& b) {
@@ -27,30 +44,34 @@ bool World::removeById(std::uint64_t id) {
     return false;
 }
 
+void World::setFixedStepMode(bool enabled) {
+    if (fixedStepMode_ == enabled) return;
+    fixedStepMode_ = enabled;
+    accum_ = 0.0;   // adaptive advance() debt must not leak into replay
+}
+
 void World::reset() {
     bodies.clear();
     nextId = 1;
     simTime = 0.0;
+    tick = 0;
     accum_ = 0.0;
     trailAccum_ = 0.0;
     paused = false;
+    // fixedStepMode_ is deliberately preserved across reset() for replay restart.
 }
 
 std::vector<glm::dvec3> World::computeAccelerations() const {
-    const std::size_t n = bodies.size();
-    if (n < 2) return std::vector<glm::dvec3>(n, glm::dvec3(0.0));
-
-    // One canonical pair-softening (spec §4.4) for both paths, so the forces do not
-    // change when the solver swaps at the 64-body threshold. Barnes-Hut above it,
-    // exact O(n²) at or below.
-    if (n > kBarnesHutThreshold)
-        return barnesHutAccelerations(bodies, 0.5, config.softeningFrac, config.softeningFloor);
-    return directAccelerations(bodies, config.softeningFrac, config.softeningFloor);
+    return forceModel->accelerations(bodies, config);
 }
 
 void World::step(double dt) {
+    integrator->step(*this, dt);
+}
+
+void World::stepCore(double dt) {
     const std::size_t n = bodies.size();
-    if (n < 2) { simTime += dt; return; }
+    if (n < 2) { simTime += dt; ++tick; return; }
 
     auto acc = computeAccelerations();
     for (std::size_t i = 0; i < n; ++i)
@@ -64,9 +85,11 @@ void World::step(double dt) {
 
     mergeOverlaps();
     simTime += dt;
+    ++tick;
 }
 
 int World::advance(double frameDeltaSeconds) {
+    if (fixedStepMode()) return advanceFixed(frameDeltaSeconds);
     const double rawFd = frameDeltaSeconds;
     double fd = frameDeltaSeconds;
     if (fd > config.maxFrameDelta) fd = config.maxFrameDelta;
@@ -111,6 +134,37 @@ int World::advance(double frameDeltaSeconds) {
         }
     }
     return n;
+}
+
+int World::advanceFixed(double frameDeltaSeconds) {
+    const double rawFd = frameDeltaSeconds;
+    double fd = frameDeltaSeconds;
+    if (fd > config.maxFrameDelta) fd = config.maxFrameDelta;
+    if (fd < 0.0) fd = 0.0;
+    if (paused) return 0;
+
+    // Every tick is exactly SIM_DT. Clamp the quotient before casting to int (a high
+    // timeScale would overflow INT_MAX and freeze the sim) and drop unpayable backlog
+    // beyond one frame's budget so debt cannot grow without bound.
+    const double maxDebt = double(config.maxStepsPerFrame) * SIM_DT;
+    accum_ = std::min(std::max(0.0, accum_), maxDebt);   // defence in depth
+    const double owed = accum_ + fd * timeScale;
+    const double wanted = std::min<double>(owed / SIM_DT + 1e-9,
+                                           double(config.maxStepsPerFrame));
+    const int steps = int(wanted);
+
+    for (int i = 0; i < steps; ++i) step(SIM_DT);
+    accum_ = std::min(std::max(0.0, owed - double(steps) * SIM_DT), maxDebt);
+
+    if (steps > 0) {
+        trailAccum_ += rawFd;
+        if (trailAccum_ >= config.trailSampleDt) {
+            for (auto& b : bodies)
+                if (!b.ghost && !b.grabbed) b.trail.push(b.position);
+            trailAccum_ = 0.0;
+        }
+    }
+    return steps;
 }
 
 void World::stepOnce() {

@@ -1,4 +1,6 @@
 #include "app/input.hpp"
+#include "core/logger.hpp"
+#include "core/paths.hpp"
 #include "physics/constants.hpp"
 #include <GLFW/glfw3.h>
 #include <cmath>
@@ -9,22 +11,76 @@
 namespace fs = std::filesystem;
 namespace gs::app {
 
-void Input::update(GLFWwindow* win, InputContext& ctx) {
+void Input::resetInteraction() {
+    mode_ = Mode::Idle;
+    placingId_ = 0;
+    grabbing_ = false;
+    grabbedId_ = 0;
+    pendingPress_ = false;
+    lookHeld_ = false;
+    rmbHeld_ = false;
+    hoverId_ = 0;
+    selectedId_ = 0;
+    if (world_) {
+        for (auto& b : world_->bodies) b.grabbed = false;
+    }
+    followId_ = 0;
+    if (cam_) cam_->stopFollow();
+}
+
+void Input::onFocusLost() {
+    focused_ = false;
+    needsReconcile_ = true;
+    dropGhostBodies();
+    resetInteraction();
+}
+
+void Input::onFocusGained() {
+    focused_ = true;
+    needsReconcile_ = true;
+}
+
+void Input::reconcileHeldButtons(IGlfwBackend& backend) {
+    if (!focused_) {
+        rmbHeld_ = false;
+        lookHeld_ = false;
+        pendingPress_ = false;
+        return;
+    }
+    if (!needsReconcile_) return;
+    needsReconcile_ = false;
+    const int right = backend.getMouseButton(GLFW_MOUSE_BUTTON_RIGHT);
+    const int middle = backend.getMouseButton(GLFW_MOUSE_BUTTON_MIDDLE);
+    if (right != GLFW_PRESS) rmbHeld_ = false;
+    if (right != GLFW_PRESS && middle != GLFW_PRESS) lookHeld_ = false;
+}
+
+void Input::dropGhostBodies() {
+    if (!world_) return;
+    for (auto it = world_->bodies.begin(); it != world_->bodies.end();) {
+        if (it->ghost) it = world_->bodies.erase(it);
+        else ++it;
+    }
+}
+
+void Input::update(IGlfwBackend& backend, InputContext& ctx) {
     world_ = ctx.world;
     cam_ = ctx.cam;
     fbw_ = ctx.fbw; fbh_ = ctx.fbh;
+    reconcileHeldButtons(backend);
 
-    // Camera flight is polled every frame (fixes stuttery WASD, bug 7). Speed scales with
+    // Poll camera flight every frame instead of only on key events, so WASD stays smooth.
+    // Speed scales with
     // the distance from the origin so navigation feels the same in every scene: crossing
     // the Solar System (≈1e6 units out) must not take minutes, while nudging around the
     // Chaos disk (≈2e4 units) must not teleport.
     const float speed = std::max(5000.0f, 0.5f * glm::length(cam_->pos)) * float(ctx.frameDelta);
-    if (glfwGetKey(win, GLFW_KEY_W) == GLFW_PRESS) cam_->pos += speed * cam_->front();
-    if (glfwGetKey(win, GLFW_KEY_S) == GLFW_PRESS) cam_->pos -= speed * cam_->front();
-    if (glfwGetKey(win, GLFW_KEY_A) == GLFW_PRESS) cam_->pos -= speed * cam_->right();
-    if (glfwGetKey(win, GLFW_KEY_D) == GLFW_PRESS) cam_->pos += speed * cam_->right();
-    if (glfwGetKey(win, GLFW_KEY_SPACE) == GLFW_PRESS) cam_->pos += speed * cam_->up();
-    if (glfwGetKey(win, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) cam_->pos -= speed * cam_->up();
+    if (backend.getKey(GLFW_KEY_W) == GLFW_PRESS) cam_->pos += speed * cam_->front();
+    if (backend.getKey(GLFW_KEY_S) == GLFW_PRESS) cam_->pos -= speed * cam_->front();
+    if (backend.getKey(GLFW_KEY_A) == GLFW_PRESS) cam_->pos -= speed * cam_->right();
+    if (backend.getKey(GLFW_KEY_D) == GLFW_PRESS) cam_->pos += speed * cam_->right();
+    if (backend.getKey(GLFW_KEY_SPACE) == GLFW_PRESS) cam_->pos += speed * cam_->up();
+    if (backend.getKey(GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) cam_->pos -= speed * cam_->up();
 
     // RMB mass growth while placing (single growth path).
     if (mode_ == Mode::Placing && rmbHeld_) {
@@ -80,7 +136,7 @@ void Input::onCursor(double x, double y) {
     if (lookHeld_) cam_->rotate(dx * 0.12f, -dy * 0.12f);
 
     // Promote a press into a grab once the pointer moves > 5 px from the press point
-    // (bug 12 discipline: < 5 px stays a "click" → select).
+    // A short press with little pointer movement counts as a click, not a drag.
     if (pendingPress_ && !lookHeld_) {
         const float ddx = float(x) - pressX_, ddy = float(y) - pressY_;
         if (std::sqrt(ddx * ddx + ddy * ddy) > 5.0f) {
@@ -209,6 +265,7 @@ void Input::onMouseButton(int button, int action) {
     }
     if (button == GLFW_MOUSE_BUTTON_RIGHT) {
         if (action == GLFW_PRESS) {
+            if (grabbing_) return;                          // never look while dragging a body
             if (mode_ == Mode::Placing) rmbHeld_ = true;   // grow the body being placed
             else                        lookHeld_ = true;  // otherwise: look around
         } else {
@@ -218,7 +275,7 @@ void Input::onMouseButton(int button, int action) {
     }
     // Middle button always looks (so the view can be turned while placing, too).
     if (button == GLFW_MOUSE_BUTTON_MIDDLE)
-        lookHeld_ = (action == GLFW_PRESS);
+        lookHeld_ = (action == GLFW_PRESS) && !grabbing_;
 }
 
 void Input::onScroll(double yoffset) {
@@ -255,7 +312,7 @@ void Input::onKey(int key, int action, int) {
         world_->setTrailCap(kTrailCaps[trailCapIdx_]);
     }
 
-    // Time controls (spec #6): = / - step timeScale by ~x√10 (range 1e-3..1e7); 0 resets to realtime.
+    // Time controls: = / - step time scale by about x√10 (range 1e-3..1e7); 0 returns to real time.
     if (key == GLFW_KEY_EQUAL && action == GLFW_PRESS)
         world_->timeScale = std::min(world_->timeScale * std::sqrt(10.0), 1e7);
     if (key == GLFW_KEY_MINUS && action == GLFW_PRESS)
@@ -270,12 +327,12 @@ void Input::onKey(int key, int action, int) {
         helpAutoHidden_ = true;          // an explicit toggle wins over the auto-hide
     }
 
-    // Preset scenes 1-4 (spec #3).
+    // Preset scenes 1-4.
     if (action == GLFW_PRESS && key >= GLFW_KEY_1 && key <= GLFW_KEY_4)
         loadPreset(key - GLFW_KEY_1 + 1);
-    // Save / load / reset (spec #9).
-    if (action == GLFW_PRESS && key == GLFW_KEY_F5) quicksave();
-    if (action == GLFW_PRESS && key == GLFW_KEY_F9) quickload();
+    // Save / load / reset. quicksave and quickload log their own failures.
+    if (action == GLFW_PRESS && key == GLFW_KEY_F5) (void)quicksave();
+    if (action == GLFW_PRESS && key == GLFW_KEY_F9) (void)quickload();
     if (action == GLFW_PRESS && key == GLFW_KEY_F10) resetToSnapshot();
 
     // Follow toggle on the selected body (F).
@@ -304,7 +361,7 @@ void Input::onKey(int key, int action, int) {
         pendingPress_ = false;
     }
 
-    // Arrow-key nudge while placing (5% of view distance, bug 12).
+    // Arrow-key nudge while placing, sized at 5% of the view distance.
     if (mode_ == Mode::Placing) {
         for (auto& b : world_->bodies) {
             if (b.id != placingId_) continue;
@@ -343,7 +400,7 @@ gs::SceneGrid Input::toSceneGrid(const gs::render::GridConfig& c) {
 }
 
 std::string Input::quicksavePath() const {
-    return (fs::path("scenes") / "quicksave.gsim").string();
+    return (gs::core::Paths::dataDir() / "quicksave.gsim").string();
 }
 
 void Input::loadPreset(int n) {
@@ -355,33 +412,53 @@ void Input::loadPreset(int n) {
     sceneName_ = s.name;
     gridCfg_ = toGridConfig(s.grid);
     refRadiusUnits_ = s.refRadiusUnits;
-    selectedId_ = 0; followId_ = 0; grabbing_ = false; grabbedId_ = 0; pendingPress_ = false;
-    if (cam_) cam_->stopFollow();
+    resetInteraction();
     if (cam_) cam_->frameScene(s.refRadiusUnits);
 }
 
-void Input::quicksave() {
-    if (!world_) return;
-    gs::Scene s = gs::snapshotFromWorld(*world_, sceneName_, toSceneGrid(gridCfg_), refRadiusUnits_);
+bool Input::quicksave() {
+    if (!world_) return false;
+    const fs::path path = fs::path(quicksavePath());
     std::error_code ec;
-    fs::create_directories(fs::path("scenes"), ec);
-    gs::saveScene(s, quicksavePath());
+    fs::create_directories(path.parent_path(), ec);
+    if (ec) {
+        GS_LOG_ERROR("cannot create quicksave directory '" << path.parent_path().string()
+                     << "': " << ec.message());
+        return false;
+    }
+    const gs::Scene s = gs::snapshotFromWorld(*world_, sceneName_,
+                                              toSceneGrid(gridCfg_), refRadiusUnits_);
+    try {
+        if (!gs::saveScene(s, path.string())) {
+            GS_LOG_ERROR("cannot write quicksave '" << path.string() << "'");
+            return false;
+        }
+    } catch (const std::exception& e) {
+        GS_LOG_ERROR("quicksave failed for '" << path.string() << "': " << e.what());
+        return false;
+    }
+    GS_LOG_INFO("quicksave written to '" << path.string() << "'");
+    return true;
 }
 
-void Input::quickload() {
-    if (!world_) return;
+bool Input::quickload() {
+    if (!world_) return false;
+    const fs::path path = fs::path(quicksavePath());
     try {
-        gs::Scene s = gs::loadScene(quicksavePath());
+        gs::Scene s = gs::loadScene(path.string());
         gs::applySceneToWorld(*world_, s);
         snapshot_ = s;
         sceneName_ = s.name;
         gridCfg_ = toGridConfig(s.grid);
         refRadiusUnits_ = s.refRadiusUnits;
-        selectedId_ = 0; followId_ = 0; grabbing_ = false; grabbedId_ = 0; pendingPress_ = false;
-        if (cam_) cam_->stopFollow();
+        resetInteraction();
+        selectedId_ = 0;
         if (cam_) cam_->frameScene(s.refRadiusUnits);
-    } catch (const std::exception&) {
-        // No quicksave yet (or unreadable) — ignore.
+        GS_LOG_INFO("quickload succeeded from '" << path.string() << "'");
+        return true;
+    } catch (const std::exception& e) {
+        GS_LOG_ERROR("quickload failed for '" << path.string() << "': " << e.what());
+        return false;
     }
 }
 
@@ -391,8 +468,7 @@ void Input::resetToSnapshot() {
     sceneName_ = snapshot_.name;
     gridCfg_ = toGridConfig(snapshot_.grid);
     refRadiusUnits_ = snapshot_.refRadiusUnits;
-    selectedId_ = 0; followId_ = 0; grabbing_ = false; grabbedId_ = 0; pendingPress_ = false;
-    if (cam_) cam_->stopFollow();
+    resetInteraction();
     if (cam_) cam_->frameScene(snapshot_.refRadiusUnits);
 }
 

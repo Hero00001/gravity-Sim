@@ -12,12 +12,18 @@
 #include <fstream>
 #include <sstream>
 #include <random>
+#include <filesystem>
+#include <stdexcept>
+#include <iomanip>
 
 static int g_failures = 0;
+static int g_checks = 0;
 #define CHECK(cond) do { \
+    ++g_checks; \
     if (!(cond)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } \
 } while (0)
 #define CHECK_NEAR(a, b, tol) do { \
+    ++g_checks; \
     double _a = (a), _b = (b); \
     if (std::fabs(_a - _b) > (tol)) { \
         std::printf("FAIL %s:%d: %s=%.9g vs %s=%.9g\n", __FILE__, __LINE__, #a, _a, #b, _b); \
@@ -95,7 +101,7 @@ static void test_softening_no_nan_at_contact() {
     const auto acc = w.computeAccelerations();
     CHECK(std::isfinite(acc[0].x) && std::isfinite(acc[0].y) && std::isfinite(acc[0].z));
     CHECK(std::isfinite(acc[1].x) && std::isfinite(acc[1].y) && std::isfinite(acc[1].z));
-    CHECK(glm::length(acc[0]) < 1.0e7);                  // bounded: G*m/eps^2 ≈ 2.7e4
+    CHECK(glm::length(acc[0]) < 1.0e6);                  // bounded: G*m/eps^2 ≈ 2.7e4
 }
 
 static void test_pair_softening_formula() {
@@ -202,7 +208,7 @@ static void test_energy_bounded() {
     const double e0 = energy();
     for (int i = 0; i < 1000; ++i) w.step(10.0);
     const double e1 = energy();
-    CHECK(std::fabs(e1 - e0) <= 0.01 * std::fabs(e0));
+    CHECK(std::fabs(e1 - e0) <= 1e-3 * std::fabs(e0));
 }
 
 static void test_trail_ring_eviction() {
@@ -283,10 +289,21 @@ static void test_presets_sanity() {
     }
 }
 
+static std::filesystem::path tempScenePath(const char* name) {
+    return std::filesystem::temp_directory_path() / name;
+}
+
+static std::string readAllBytes(const std::filesystem::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
 static void test_scene_roundtrip() {
     // Spec CTest #10: Scene save -> load -> save is byte-identical.
-    const std::string pa = "scene_rt_a.gsim";
-    const std::string pb = "scene_rt_b.gsim";
+    const std::string pa = tempScenePath("sadim_scene_rt_a.gsim").string();
+    const std::string pb = tempScenePath("sadim_scene_rt_b.gsim").string();
     gs::Scene s = gs::makeChaos();           // randomized but seed-fixed
     CHECK(gs::saveScene(s, pa));
 
@@ -319,7 +336,7 @@ static void test_scene_roundtrip() {
 
 static double bh_maxrel_for(const std::vector<gs::Body>& bodies, double floor) {
     auto direct = gs::directAccelerations(bodies, 0.1, floor);
-    auto bh = gs::barnesHutAccelerations(bodies, 0.5, 0.1, floor);   // θ = 0.5 per spec §4.7
+    auto bh = gs::barnesHutAccelerations(bodies, 0.5, 0.1, floor);   // θ = 0.5
     const int N = static_cast<int>(bodies.size());
     double maxRel = 0.0, maxMag = 0.0;
     int worst = -1;
@@ -506,6 +523,249 @@ static void test_barnes_hut_matches_direct() {
     CHECK(maxRel < 0.01);                // < 1% max relative error (theta=0.5)
 }
 
+static void test_all_presets_roundtrip_and_glow() {
+    const auto pa = tempScenePath("sadim_preset_rt_a.gsim");
+    const auto pb = tempScenePath("sadim_preset_rt_b.gsim");
+    int glowCounts[5] = {};
+    for (int n = 1; n <= 4; ++n) {
+        const gs::Scene s = gs::preset(n);
+        CHECK(!s.bodies.empty());
+        CHECK(gs::saveScene(s, pa.string()));
+        const std::string first = readAllBytes(pa);
+        CHECK(first.rfind("gsim 2\n", 0) == 0);
+        CHECK(first.find(" \n") == std::string::npos);       // no trailing spaces
+        CHECK(first.find("\r") == std::string::npos);       // LF only
+
+        const gs::Scene s2 = gs::loadScene(pa.string());
+        CHECK(s2.bodies.size() == s.bodies.size());
+        CHECK(s2.timeScale == s.timeScale);
+        CHECK(s2.grid.mode == s.grid.mode);
+        CHECK(s2.grid.sizeUnits == s.grid.sizeUnits);
+        CHECK(s2.grid.divisions == s.grid.divisions);
+        CHECK(s2.refRadiusUnits == s.refRadiusUnits);
+        for (std::size_t i = 0; i < s.bodies.size(); ++i) {
+            CHECK(s2.bodies[i].glow == s.bodies[i].glow);
+            CHECK(s2.bodies[i].position == s.bodies[i].position);
+            CHECK(s2.bodies[i].velocity == s.bodies[i].velocity);
+            CHECK(s2.bodies[i].mass == s.bodies[i].mass);
+            CHECK(s2.bodies[i].density == s.bodies[i].density);
+            CHECK(s2.bodies[i].color == s.bodies[i].color);
+            if (s2.bodies[i].glow) ++glowCounts[n];
+        }
+        CHECK(gs::saveScene(s2, pb.string()));
+        CHECK(readAllBytes(pb) == first);                   // byte-identical save/load/save
+    }
+    CHECK(glowCounts[1] >= 1);      // Solar System Sun
+    CHECK(glowCounts[2] == 2);      // both Binary Stars
+    CHECK(glowCounts[3] >= 1);      // Slingshot star
+    CHECK(glowCounts[4] == 0);      // Chaos disk has no glowing bodies
+}
+
+static void test_gsim_v1_fixture_without_glow() {
+    const auto pa = tempScenePath("sadim_v1_fixture.gsim");
+    CHECK(gs::saveScene(gs::makeSolarSystem(), pa.string()));
+    std::string text = readAllBytes(pa);
+    CHECK(text.rfind("gsim 2\n", 0) == 0);
+    text.replace(0, 6, "gsim 1");
+    for (;;) {
+        const std::size_t pos = text.find(" glow\n");
+        if (pos == std::string::npos) break;
+        text.erase(pos, 5);
+    }
+    std::ofstream out(pa, std::ios::binary | std::ios::trunc);
+    out << text;
+    out.close();
+
+    const gs::Scene s = gs::loadScene(pa.string());        // v1 accepted
+    CHECK(s.bodies.size() == 9);
+    for (const auto& b : s.bodies) CHECK(!b.glow);         // absent token means false
+}
+
+static void test_malformed_scene_rejection() {
+    const auto pa = tempScenePath("sadim_malformed.gsim");
+    gs::Body ref;
+    ref.mass = 1e22; ref.density = 3344.0;
+    std::ostringstream rs; rs << std::setprecision(17) << ref.radius();
+    const std::string rStr = rs.str();
+    const std::string baseBody =
+        "body 0 0 0 0 0 0 1e+22 3344 " + rStr + " 1 0.5 0.25 1";
+    const std::string grid = "grid bend 500000 40";
+
+    auto writeAndReject = [&](const std::string& content, const char* label) {
+        std::ofstream out(pa, std::ios::binary | std::ios::trunc);
+        out << content;
+        out.close();
+        bool threw = false;
+        try {
+            (void)gs::loadScene(pa.string());
+        } catch (const std::runtime_error& e) {
+            threw = true;
+            const std::string msg = e.what();
+            CHECK(msg.find("line ") != std::string::npos);  // line number included
+        } catch (...) {
+            CHECK(false);                                  // must be std::runtime_error
+        }
+        if (!threw) std::printf("FAIL malformed scene accepted: %s\n", label);
+        CHECK(threw);
+    };
+    auto sceneText = [&](const std::string& version, const std::string& ts,
+                         const std::string& g, const std::string& rr,
+                         const std::string& body) {
+        return version + "\n" + ts + "\n" + g + "\n" + rr + "\n" + body + "\n";
+    };
+
+    writeAndReject(sceneText("gsim 2", "timescale 1", "grid bend 500000 0",
+                             "refradius 450000", baseBody), "divisions<1");
+    writeAndReject(sceneText("gsim 2", "timescale 1", "grid bend 0 40",
+                             "refradius 450000", baseBody), "sizeUnits<=0");
+    writeAndReject(sceneText("gsim 2", "timescale 1", "grid warp 500000 40",
+                             "refradius 450000", baseBody), "bad grid mode");
+    writeAndReject(sceneText("gsim 2", "timescale nan", grid,
+                             "refradius 450000", baseBody), "non-finite timescale");
+    writeAndReject(sceneText("gsim 2", "timescale -1", grid,
+                             "refradius 450000", baseBody), "negative timescale");
+    writeAndReject(sceneText("gsim 2", "timescale 1 bogus", grid,
+                             "refradius 450000", baseBody), "unknown timescale token");
+    writeAndReject(sceneText("gsim 2", "timescale 1", grid,
+                             "refradius 0", baseBody), "non-positive refRadius");
+    writeAndReject(sceneText("gsim 2", "timescale 1", grid,
+                             "refradius nan", baseBody), "non-finite refRadius");
+    writeAndReject(sceneText("gsim 2", "timescale 1", grid, "refradius 450000",
+                             "body nan 0 0 0 0 0 1e+22 3344 " + rStr + " 1 0.5 0.25 1"),
+                   "non-finite position");
+    writeAndReject(sceneText("gsim 2", "timescale 1", grid, "refradius 450000",
+                             "body 0 0 0 0 inf 0 1e+22 3344 " + rStr + " 1 0.5 0.25 1"),
+                   "non-finite velocity");
+    writeAndReject(sceneText("gsim 2", "timescale 1", grid, "refradius 450000",
+                             "body 0 0 0 0 0 0 nan 3344 " + rStr + " 1 0.5 0.25 1"),
+                   "non-finite mass");
+    writeAndReject(sceneText("gsim 2", "timescale 1", grid, "refradius 450000",
+                             "body 0 0 0 0 0 0 0 3344 " + rStr + " 1 0.5 0.25 1"),
+                   "non-positive mass");
+    writeAndReject(sceneText("gsim 2", "timescale 1", grid, "refradius 450000",
+                             "body 0 0 0 0 0 0 1e+22 3344 12345 1 0.5 0.25 1"),
+                   "inconsistent radius token");
+    writeAndReject(sceneText("gsim 2", "timescale 1", grid, "refradius 450000",
+                             baseBody + " bogus"), "unknown body token");
+    writeAndReject(sceneText("gsim 2", "timescale 1", grid, "refradius 450000",
+                             baseBody) + "surprise 42\n", "unknown scene token");
+    writeAndReject(sceneText("gsim 3", "timescale 1", grid,
+                             "refradius 450000", baseBody), "unknown version");
+    writeAndReject("gsim 2\ntimescale 1\nrefradius 450000\n" + baseBody + "\n",
+                   "missing grid line");
+    writeAndReject("gsim 2\ntimescale 1\n" + grid + "\nrefradius 450000\n",
+                   "no bodies");
+}
+
+static void test_high_timescale_finiteness() {
+    World w = makeOrbitWorld();
+    w.timeScale = 1e7;
+    for (int i = 0; i < 60; ++i) w.advance(1.0 / 60.0);
+    CHECK(std::isfinite(w.simTime));
+    CHECK(w.tick > 0);
+    for (const auto& b : w.bodies) {
+        CHECK(std::isfinite(b.position.x) && std::isfinite(b.position.y) && std::isfinite(b.position.z));
+        CHECK(std::isfinite(b.velocity.x) && std::isfinite(b.velocity.y) && std::isfinite(b.velocity.z));
+        CHECK(std::isfinite(b.mass) && std::isfinite(b.density));
+    }
+}
+
+static void test_fixed_step_mode_determinism() {
+    World slow = makeOrbitWorld(), fast = makeOrbitWorld();
+    slow.setFixedStepMode(true);
+    fast.setFixedStepMode(true);
+    slow.timeScale = 1.0;
+    fast.timeScale = 1.0;
+    // Frame rate changes how much debt is paid per frame, never the state at tick N.
+    for (int i = 0; i < 30 && slow.tick < 480; ++i) slow.advanceFixed(1.0 / 30.0);
+    for (int i = 0; i < 240 && fast.tick < 480; ++i) fast.advanceFixed(1.0 / 240.0);
+    CHECK_NEAR(slow.simTime, double(slow.tick) * World::SIM_DT, 1e-9 * slow.simTime + 1e-9);
+    CHECK_NEAR(fast.simTime, double(fast.tick) * World::SIM_DT, 1e-9 * fast.simTime + 1e-9);
+
+    // Drive both to exactly 480 ticks (30 fps and 240 fps) and compare bit-for-bit.
+    int guard = 0;
+    while (slow.tick < 480 && guard++ < 1000) slow.advanceFixed(1.0 / 30.0);
+    guard = 0;
+    while (fast.tick < 480 && guard++ < 1000) fast.advanceFixed(1.0 / 240.0);
+    CHECK(slow.tick == 480);
+    CHECK(fast.tick == 480);
+    CHECK_NEAR(slow.simTime, 480.0 * World::SIM_DT, 1e-9);
+    CHECK(snapshot(slow) == snapshot(fast));
+}
+
+static void test_fixed_step_debt_carry() {
+    // At 30 fps, timeScale=1 owes 16 SIM_DT steps per frame but pays at most 8;
+    // the 8 unpaid steps must stay in the accumulator and be paid by a later
+    // zero-delta frame (no carry => 0 steps on a zero-delta frame).
+    World w = makeOrbitWorld();
+    w.setFixedStepMode(true);
+    w.timeScale = 1.0;
+    CHECK(w.advanceFixed(1.0 / 30.0) == 8);
+    const std::uint64_t before = w.tick;
+    CHECK(w.advanceFixed(0.0) == 8);
+    CHECK(w.tick - before == 8);
+    CHECK_NEAR(w.simTime, double(w.tick) * World::SIM_DT, 1e-12);
+}
+
+static void test_fixed_step_high_timescale_finite() {
+    // Short run at the Solar System's timeScale must stay finite in fixed-step mode.
+    World w = makeOrbitWorld();
+    w.setFixedStepMode(true);
+    w.timeScale = 1e6;
+    for (int i = 0; i < 60; ++i) w.advanceFixed(1.0 / 60.0);
+    CHECK(std::isfinite(w.simTime));
+    CHECK(w.tick == 480);
+    for (const auto& b : w.bodies) {
+        CHECK(std::isfinite(b.position.x) && std::isfinite(b.position.y) && std::isfinite(b.position.z));
+        CHECK(std::isfinite(b.velocity.x) && std::isfinite(b.velocity.y) && std::isfinite(b.velocity.z));
+    }
+}
+
+static void test_fixed_step_high_timescale_no_freeze_and_bounded_debt() {
+    // Regression: casting owed/SIM_DT straight to int overflowed at timeScale=1e6,
+    // clamping steps negative and freezing the sim forever with unbounded debt.
+    // Fixed-step mode must pay exactly 8 SIM_DT ticks per frame at any fps, with
+    // debt capped at one frame's budget and no frame-rate-dependent sim time.
+    const double maxDebt = 8.0 * World::SIM_DT;
+    const int fpsList[3] = {30, 60, 240};
+    std::uint64_t expectedTicks = 0;
+    for (int fps : fpsList) {
+        World w = makeOrbitWorld();
+        CHECK(!w.fixedStepMode());
+        // Stale adaptive debt (huge at timeScale=1e6) must not leak into replay.
+        w.timeScale = 1e6;
+        for (int i = 0; i < 5; ++i) w.advance(1.0 / 60.0);
+        CHECK(w.accumulatorSeconds() <= maxDebt);
+        w.setFixedStepMode(true);
+        CHECK(w.fixedStepMode());
+        CHECK_NEAR(w.accumulatorSeconds(), 0.0, 1e-9);
+        w.reset();                                   // mode is preserved across reset()
+        CHECK(w.fixedStepMode());
+        CHECK(w.tick == 0);
+        CHECK(w.simTime == 0.0);
+
+        w.timeScale = 1e6;
+        const double dt = 1.0 / double(fps);
+        for (int frame = 0; frame < 600; ++frame) {
+            const std::uint64_t before = w.tick;
+            CHECK(w.advanceFixed(dt) == 8);          // exactly 8 ticks per frame, no overflow
+            CHECK(w.tick - before == 8);
+            CHECK_NEAR(w.simTime, double(w.tick) * World::SIM_DT, 1e-9 * w.simTime + 1e-9);
+            CHECK(w.accumulatorSeconds() <= maxDebt + 1e-12);
+            for (const auto& b : w.bodies) {
+                CHECK(std::isfinite(b.position.x) && std::isfinite(b.position.y) && std::isfinite(b.position.z));
+                CHECK(std::isfinite(b.velocity.x) && std::isfinite(b.velocity.y) && std::isfinite(b.velocity.z));
+                CHECK(std::isfinite(b.mass) && std::isfinite(b.density));
+            }
+        }
+        CHECK(w.tick == 4800);
+        if (expectedTicks == 0) expectedTicks = w.tick;
+        CHECK(w.tick == expectedTicks);              // identical tick count at 30/60/240 fps
+        w.setFixedStepMode(false);
+        CHECK(!w.fixedStepMode());
+    }
+}
+
 int main() {
     test_fps_independence();
     test_step_cap_and_clamp();
@@ -530,7 +790,15 @@ int main() {
     test_solver_softening_is_consistent();
     test_solver_switch_is_continuous();
     test_barnes_hut_matches_direct();
-    if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }
-    std::printf("all physics tests passed\n");
+    test_all_presets_roundtrip_and_glow();
+    test_gsim_v1_fixture_without_glow();
+    test_malformed_scene_rejection();
+    test_high_timescale_finiteness();
+    test_fixed_step_mode_determinism();
+    test_fixed_step_debt_carry();
+    test_fixed_step_high_timescale_finite();
+    test_fixed_step_high_timescale_no_freeze_and_bounded_debt();
+    if (g_failures) { std::printf("%d failure(s) out of %d assertions\n", g_failures, g_checks); return 1; }
+    std::printf("all physics tests passed (%d assertions)\n", g_checks);
     return 0;
 }

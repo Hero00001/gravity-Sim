@@ -1,8 +1,15 @@
 cmake_minimum_required(VERSION 3.16)
-project(gravity_sim LANGUAGES CXX)
+cmake_policy(SET CMP0091 NEW)
+project(sadim LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Static CRT on MSVC (both Debug /MTd and Release /MT) so the release folder does
+# not require the VC++ redistributable. MinGW development builds are unaffected.
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 # ---------------------------------------------------------------------------
 # Vendored dependencies (third_party/)
@@ -54,45 +61,78 @@ else()
   set(PLATFORM_LIBS ${OPENGL_LIBRARIES})
 endif()
 
-# Creates an executable with the vendored GLFW/GLEW/GLM and copies the
-# runtime DLLs (glfw3.dll, glew32.dll) next to the produced .exe.
-function(gravity_target name)
-  add_executable(${name} ${ARGN})
-  target_include_directories(${name} PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${GLM_INCLUDE_DIR}
-    ${GLEW_INCLUDE_DIR}
-    ${GLFW_INCLUDE_DIR})
-  target_link_libraries(${name} PRIVATE
-    ${GLFW_IMPLIB}
-    ${GLEW_IMPLIB}
-    ${PLATFORM_LIBS})
-  add_custom_command(TARGET ${name} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      "${GLFW_DLL}" "${GLEW_DLL}"
-      "$<TARGET_FILE_DIR:${name}>"
-    COMMENT "Copying runtime DLLs for ${name}")
-endfunction()
+# GL-free core: logging, path resolution and the Newtonian physics engine.
+# Shared by the app and every headless test target.
+add_library(sadim_core STATIC
+  src/core/logger.cpp
+  src/core/paths.cpp
+  src/physics/world.cpp
+  src/physics/scene.cpp
+  src/physics/barnes_hut.cpp
+  src/physics/diagnostics.cpp
+  src/physics/orbital_elements.cpp)
+target_include_directories(sadim_core PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  ${GLM_INCLUDE_DIR})
+target_compile_options(sadim_core PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+if(WIN32)
+  target_link_libraries(sadim_core PUBLIC shell32)
+endif()
 
-gravity_target(gravity_sim
+add_executable(sadim
   src/app/main.cpp
   src/render/renderer.cpp
   src/render/mesh.cpp
   src/render/grid.cpp
   src/render/hud.cpp
-  src/app/input.cpp
-  src/physics/world.cpp
-  src/physics/scene.cpp
-  src/physics/barnes_hut.cpp)
+  src/app/input.cpp)
+target_include_directories(sadim PRIVATE
+  ${GLEW_INCLUDE_DIR}
+  ${GLFW_INCLUDE_DIR})
+target_link_libraries(sadim PRIVATE
+  sadim_core
+  ${GLFW_IMPLIB}
+  ${GLEW_IMPLIB}
+  ${PLATFORM_LIBS})
+
+# Windowed subsystem: no console on double-click. /ENTRY:mainCRTStartup lets the
+# existing int main() be the entry point under MSVC's /SUBSYSTEM:WINDOWS; MinGW
+# resolves mainCRTStartup for -mwindows on its own.
+set_target_properties(sadim PROPERTIES WIN32_EXECUTABLE TRUE)
+if(MSVC)
+  target_link_options(sadim PRIVATE /ENTRY:mainCRTStartup)
+endif()
+
+add_custom_command(TARGET sadim POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${GLFW_DLL}" "${GLEW_DLL}"
+    "$<TARGET_FILE_DIR:sadim>"
+  COMMENT "Copying runtime DLLs for sadim")
 
 enable_testing()
 
-add_executable(test_physics tests/test_physics.cpp src/physics/world.cpp src/physics/scene.cpp src/physics/barnes_hut.cpp)
-target_include_directories(test_physics PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/src ${GLM_INCLUDE_DIR})
+add_executable(test_physics tests/test_physics.cpp)
+target_link_libraries(test_physics PRIVATE sadim_core)
 add_test(NAME physics COMMAND test_physics)
 
 add_executable(test_render tests/test_render.cpp src/render/mesh.cpp src/render/grid.cpp)
 target_include_directories(test_render PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/src ${GLM_INCLUDE_DIR})
+  "${CMAKE_CURRENT_SOURCE_DIR}/src" ${GLM_INCLUDE_DIR})
 add_test(NAME render COMMAND test_render)
+
+# Headless input state-machine test: GLFW constants only, no GLFW/GLEW link.
+add_executable(test_input
+  tests/test_input.cpp
+  src/app/input.cpp
+  src/render/grid.cpp)
+target_include_directories(test_input PRIVATE ${GLFW_INCLUDE_DIR})
+target_link_libraries(test_input PRIVATE sadim_core)
+add_test(NAME input COMMAND test_input)
+
+add_executable(test_diagnostics tests/test_diagnostics.cpp)
+target_link_libraries(test_diagnostics PRIVATE sadim_core)
+add_test(NAME diagnostics COMMAND test_diagnostics)
+
+add_executable(test_elements tests/test_elements.cpp)
+target_link_libraries(test_elements PRIVATE sadim_core)
+add_test(NAME elements COMMAND test_elements)

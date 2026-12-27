@@ -38,7 +38,7 @@ struct Body {
     }
 };
 
-// Plummer softening for one pair (spec §4.4): ε = max(frac·(R₁+R₂), floor).
+// Plummer softening for one pair: ε = max(frac·(R₁+R₂), floor).
 // This is THE canonical softening used by every solver path (direct O(n²) and
 // Barnes-Hut) so that the physics cannot change when the tree kicks in at 64 bodies.
 inline double pairSoftening(const Body& a, const Body& b, double frac, double floorMeters) {

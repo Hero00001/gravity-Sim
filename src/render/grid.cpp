@@ -9,7 +9,7 @@ namespace gs::render {
 namespace {
 // Visual "spacetime well" shape. The true potential depth is ∝ rs/d (rs = 2GM/c²), which
 // at astronomical scales is a needle: for the Sun at Earth's orbit it is ~1e-8 of the
-// grid size, so the sheet renders dead flat (and the spec's √(rs·d) embedding actually
+// grid size, so the sheet renders dead flat (and the √(rs·d) embedding actually
 // grows with distance, i.e. dips *away* from the mass). We therefore keep the physical
 // ingredients — every body's well depth is proportional to its Schwarzschild radius, so
 // mass ordering is preserved — but give the well a scene-relative width so it is visible.
@@ -48,7 +48,7 @@ std::vector<float> displaceGrid(const std::vector<float>& base, const GridConfig
     // Well geometry, derived from the grid size so every scene gets a visible sheet.
     const double wellDepthUnits = 0.20 * cfg.sizeUnits;              // deepest well (units)
     const double wellWidthM     = 0.30 * cfg.sizeUnits * UNIT;       // half-width (metres)
-    const double maxDipUnits    = 0.25 * cfg.sizeUnits;              // total clamp (spec §4.9)
+    const double maxDipUnits    = 0.25 * cfg.sizeUnits;              // total clamp
     const double width2         = wellWidthM * wellWidthM;
 
     // Heaviest body = reference depth; every well is scaled by its own rs relative to it.

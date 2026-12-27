@@ -9,10 +9,13 @@
 #include <algorithm>
 
 static int g_failures = 0;
+static int g_checks = 0;
 #define CHECK(cond) do { \
+    ++g_checks; \
     if (!(cond)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } \
 } while (0)
 #define CHECK_NEAR(a, b, tol) do { \
+    ++g_checks; \
     double _a = (a), _b = (b); \
     if (std::fabs(_a - _b) > (tol)) { \
         std::printf("FAIL %s:%d: %s=%.9g vs %s=%.9g\n", __FILE__, __LINE__, #a, _a, #b, _b); \
@@ -20,7 +23,7 @@ static int g_failures = 0;
     } \
 } while (0)
 
-// --- mesh (bug 11): exact bounds, no extra ring past the south pole ---
+// --- mesh: exact bounds, no extra ring past the south pole ---
 static void test_sphere_mesh_bounds() {
     const int stacks = 16, sectors = 24;
     const double r = 3.5;
@@ -38,7 +41,7 @@ static void test_sphere_mesh_bounds() {
     CHECK(maxY <= float(r) + 1e-4f && maxY >= float(r) - 1e-4f);
 }
 
-// --- grid (bug 6): immutable base, pure displacement, no rest-level drift ---
+// --- grid: immutable base, pure displacement, no rest-level drift ---
 static void test_grid_base_stable_and_pure() {
     gs::render::GridConfig cfg;                       // size 20000, div 25, y=-600
     const auto base = gs::render::buildGridBase(cfg);
@@ -58,7 +61,7 @@ static void test_grid_bodyless_displacement_identity() {
     std::vector<gs::Body> none;
     for (int i = 0; i < 100; ++i) {
         const auto out = gs::render::displaceGrid(base, cfg, none);
-        CHECK(out == base);                            // bug 6 regression: rest level never drifts
+        CHECK(out == base);                            // rest level never drifts
     }
 }
 
@@ -149,7 +152,7 @@ int main() {
     test_grid_bodyless_displacement_identity();
     test_grid_flat_mode_identity_and_bend_dips_down();
     test_grid_bend_is_visible_and_localized();
-    if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }
-    std::printf("all render tests passed\n");
+    if (g_failures) { std::printf("%d failure(s) out of %d assertions\n", g_failures, g_checks); return 1; }
+    std::printf("all render tests passed (%d assertions)\n", g_checks);
     return 0;
 }

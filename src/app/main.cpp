@@ -1,14 +1,16 @@
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
+#include "app/glfw_seam.hpp"
+#include "app/input.hpp"
+#include "core/logger.hpp"
+#include "core/paths.hpp"
 #include "render/renderer.hpp"
 #include "render/mesh.hpp"
 #include "render/camera.hpp"
 #include "render/grid.hpp"
 #include "physics/constants.hpp"
-#include "app/input.hpp"
 #include "render/hud.hpp"
 #include <string>
-#include <iostream>
 #include <cmath>
 
 namespace {
@@ -22,25 +24,53 @@ struct App {
 App* g_app = nullptr;
 
 void keyCb(GLFWwindow*, int key, int, int action, int mods) {
-    g_app->input.onKey(key, action, mods);
+    if (g_app) g_app->input.onKey(key, action, mods);
 }
 void mouseBtnCb(GLFWwindow*, int button, int action, int) {
-    g_app->input.onMouseButton(button, action);
+    if (g_app) g_app->input.onMouseButton(button, action);
 }
-void cursorCb(GLFWwindow*, double x, double y) { g_app->input.onCursor(x, y); }
-void scrollCb(GLFWwindow*, double, double y) { g_app->input.onScroll(y); }
+void cursorCb(GLFWwindow*, double x, double y) {
+    if (g_app) g_app->input.onCursor(x, y);
+}
+void scrollCb(GLFWwindow*, double, double y) {
+    if (g_app) g_app->input.onScroll(y);
+}
+void focusCb(GLFWwindow*, int focused) {
+    if (!g_app) return;
+    if (focused == GLFW_TRUE) g_app->input.onFocusGained();
+    else                      g_app->input.onFocusLost();
+}
 } // namespace
 
 int main() {
-    if (!glfwInit()) { std::cerr << "glfwInit failed\n"; return 1; }
+    // Diagnostics must be live before GLFW, GLEW or shader compilation can fail,
+    // because the windowed build has no console to fall back on.
+    gs::core::Logger& logger = gs::core::Logger::instance();
+    logger.open(gs::core::Paths::logFile());
+    glfwSetErrorCallback(&gs::core::Logger::glfwErrorSink);
+    GS_LOG_INFO("sadim starting; log at '" << logger.filePath().string() << "'");
+
+    if (!glfwInit()) {
+        GS_LOG_ERROR("glfwInit failed");
+        return 1;
+    }
     // 4x MSAA for smooth sphere/grid edges (silently falls back if unsupported).
     glfwWindowHint(GLFW_SAMPLES, 4);
-    GLFWwindow* win = glfwCreateWindow(1280, 800, "Gravity Sim", nullptr, nullptr);
-    if (!win) { std::cerr << "window failed\n"; glfwTerminate(); return 1; }
+    GLFWwindow* win = glfwCreateWindow(1280, 800, "سديم — Newtonian Gravity Lab", nullptr, nullptr);
+    if (!win) {
+        GS_LOG_ERROR("glfwCreateWindow failed");
+        glfwTerminate();
+        return 1;
+    }
     glfwMakeContextCurrent(win);
     glfwSwapInterval(1);                       // vsync: stable ~60 fps + no GPU spin
     glewExperimental = GL_TRUE;
-    if (glewInit() != GLEW_OK) { std::cerr << "glewInit failed\n"; return 1; }
+    if (glewInit() != GLEW_OK) {
+        GS_LOG_ERROR("glewInit failed");
+        glfwDestroyWindow(win);
+        glfwTerminate();
+        return 1;
+    }
     glClearColor(0.016f, 0.020f, 0.031f, 1.0f);  // deep space, not pure black
     glEnable(GL_MULTISAMPLE);
     glEnable(GL_DEPTH_TEST);
@@ -50,7 +80,7 @@ int main() {
     App app;
     g_app = &app;
 
-    // App starts with a preset loaded (spec #3 / bug 9): wire input to the app state
+    // Start with a preset loaded and wire input to the app state.
     // and load preset 1 (Solar System), which also auto-frames the camera.
     app.input.bind(&app.world, &app.cam);
     app.input.loadPreset(1);
@@ -60,17 +90,33 @@ int main() {
     glfwSetMouseButtonCallback(win, mouseBtnCb);
     glfwSetCursorPosCallback(win, cursorCb);
     glfwSetScrollCallback(win, scrollCb);
+    glfwSetWindowFocusCallback(win, focusCb);
     // Visible cursor: screen-space picking (select / grab / place) needs real window
     // coordinates. GLFW_CURSOR_DISABLED reports an *unbounded* virtual position, which
     // made every click miss its target and spawn a body instead. Looking around is now
     // a held RMB (or MMB) drag — see input.cpp.
     glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    gs::app::RealGlfwBackend backend(win);
 
     gs::render::Renderer renderer;
-    if (!renderer.init()) return 1;
-    if (!app.hud.init()) return 1;
+    if (!renderer.init()) {
+        GS_LOG_ERROR("renderer.init failed");
+        g_app = nullptr;
+        glfwDestroyWindow(win);
+        glfwTerminate();
+        return 1;
+    }
+    if (!app.hud.init()) {
+        GS_LOG_ERROR("hud.init failed");
+        renderer.shutdown();
+        g_app = nullptr;
+        glfwDestroyWindow(win);
+        glfwTerminate();
+        return 1;
+    }
+    GS_LOG_INFO("renderer and HUD initialized");
 
-    double last = glfwGetTime();                          // first-frame guard (bug 13)
+    double last = glfwGetTime();                          // first-frame guard
     while (!glfwWindowShouldClose(win)) {
         const double now = glfwGetTime();
         const double fd = now - last;
@@ -80,7 +126,7 @@ int main() {
         glfwGetFramebufferSize(win, &fbw, &fbh);
 
         gs::app::InputContext ctx{&app.world, &app.cam, fd, fbw, fbh};
-        app.input.update(win, ctx);
+        app.input.update(backend, ctx);
         if (app.input.quitRequested) glfwSetWindowShouldClose(win, GLFW_TRUE);
 
         app.world.advance(fd);
@@ -126,8 +172,10 @@ int main() {
         glfwSwapBuffers(win);
         glfwPollEvents();
     }
+    GS_LOG_INFO("sadim shutting down normally");
     app.hud.shutdown();
     renderer.shutdown();
+    g_app = nullptr;
     glfwDestroyWindow(win);
     glfwTerminate();
     return 0;

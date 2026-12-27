@@ -9,6 +9,7 @@
 #include <random>
 #include <iomanip>
 #include <filesystem>
+#include <locale>
 
 namespace fs = std::filesystem;
 
@@ -175,11 +176,16 @@ Scene preset(int n) {
 
 bool saveScene(const Scene& s, const std::string& path) {
     std::error_code ec;
-    fs::create_directories(fs::path(path).parent_path(), ec);
-    std::ofstream out(path);
+    const fs::path outPath(path);
+    if (!outPath.parent_path().empty()) {
+        fs::create_directories(outPath.parent_path(), ec);
+        if (ec) return false;
+    }
+    std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
     if (!out) return false;
+    out.imbue(std::locale::classic());
     out << std::setprecision(17);
-    out << "gsim 1\n";
+    out << "gsim 2\n";
     out << "timescale " << s.timeScale << "\n";
     const char* mode = s.grid.mode == SceneGridMode::Flat ? "flat"
                      : s.grid.mode == SceneGridMode::Off  ? "off" : "bend";
@@ -189,51 +195,116 @@ bool saveScene(const Scene& s, const std::string& path) {
         out << "body "
             << b.position.x << " " << b.position.y << " " << b.position.z << " "
             << b.velocity.x << " " << b.velocity.y << " " << b.velocity.z << " "
-            << b.mass << " " << b.density << " " << b.radius() << " ";
-        out << std::setprecision(9);
-        out << b.color.r << " " << b.color.g << " " << b.color.b << " " << b.color.a << "\n";
-        out << std::setprecision(17);
+            << b.mass << " " << b.density << " " << b.radius() << " "
+            << b.color.r << " " << b.color.g << " " << b.color.b << " " << b.color.a;
+        if (b.glow) out << " glow";
+        out << "\n";
     }
     return static_cast<bool>(out);
 }
 
 Scene loadScene(const std::string& path) {
-    std::ifstream in(path);
+    std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("cannot open scene file: " + path);
+    in.imbue(std::locale::classic());
+
     Scene s;
     std::string line;
+    int lineNo = 0;
+    bool haveVersion = false;
     bool haveGrid = false;
+
+    auto fail = [&](const std::string& reason) -> void {
+        throw std::runtime_error(reason + " at line " + std::to_string(lineNo));
+    };
+    auto noExtra = [&](std::istringstream& ss, const std::string& what) -> void {
+        std::string extra;
+        if (ss >> extra) fail("unknown token '" + extra + "' on " + what + " line");
+    };
+    auto finite = [&](double v, const std::string& what) -> void {
+        if (!std::isfinite(v)) fail("non-finite " + what);
+    };
+
     while (std::getline(in, line)) {
+        ++lineNo;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         std::istringstream ss(line);
+        ss.imbue(std::locale::classic());
         std::string tok;
         if (!(ss >> tok)) continue;
+
         if (tok == "gsim") {
-            int v = 0; ss >> v; (void)v;
+            int version = 0;
+            if (!(ss >> version) || (version != 1 && version != 2))
+                fail("unsupported gsim version");
+            noExtra(ss, "gsim");
+            haveVersion = true;
         } else if (tok == "timescale") {
-            if (!(ss >> s.timeScale)) throw std::runtime_error("bad timescale line");
+            if (!(ss >> s.timeScale)) fail("bad timescale value");
+            finite(s.timeScale, "timescale");
+            if (s.timeScale < 0.0) fail("negative timescale");
+            noExtra(ss, "timescale");
         } else if (tok == "grid") {
-            std::string m; double sz = 0; int dv = 0;
-            if (!(ss >> m >> sz >> dv)) throw std::runtime_error("bad grid line");
+            std::string m;
+            double sz = 0.0;
+            int dv = 0;
+            if (!(ss >> m >> sz >> dv)) fail("bad grid line");
+            finite(sz, "grid sizeUnits");
+            if (m != "bend" && m != "flat" && m != "off") fail("unknown grid mode: " + m);
+            if (!(sz > 0.0)) fail("non-positive grid sizeUnits");
+            if (dv < 1) fail("grid divisions must be >= 1");
             s.grid.mode = m == "flat" ? SceneGridMode::Flat
                         : m == "off"  ? SceneGridMode::Off : SceneGridMode::Bend;
-            s.grid.sizeUnits = sz; s.grid.divisions = dv;
+            s.grid.sizeUnits = sz;
+            s.grid.divisions = dv;
+            noExtra(ss, "grid");
             haveGrid = true;
         } else if (tok == "refradius") {
-            if (!(ss >> s.refRadiusUnits)) throw std::runtime_error("bad refradius line");
+            if (!(ss >> s.refRadiusUnits)) fail("bad refradius value");
+            finite(s.refRadiusUnits, "refRadiusUnits");
+            if (!(s.refRadiusUnits > 0.0)) fail("non-positive refRadiusUnits");
+            noExtra(ss, "refradius");
         } else if (tok == "body") {
-            Body b; double r = 0;
+            Body b;
+            double rFile = 0.0;
             if (!(ss >> b.position.x >> b.position.y >> b.position.z
                      >> b.velocity.x >> b.velocity.y >> b.velocity.z
-                     >> b.mass >> b.density >> r
+                     >> b.mass >> b.density >> rFile
                      >> b.color.r >> b.color.g >> b.color.b >> b.color.a))
-                throw std::runtime_error("bad body line");
+                fail("bad body line");
+            finite(b.position.x, "position");
+            finite(b.position.y, "position");
+            finite(b.position.z, "position");
+            finite(b.velocity.x, "velocity");
+            finite(b.velocity.y, "velocity");
+            finite(b.velocity.z, "velocity");
+            finite(b.mass, "mass");
+            finite(b.density, "density");
+            finite(rFile, "body radius");
+            finite(b.color.r, "colour");
+            finite(b.color.g, "colour");
+            finite(b.color.b, "colour");
+            finite(b.color.a, "colour");
+            if (!(b.mass > 0.0)) fail("non-positive mass");
+            if (!(b.density > 0.0)) fail("non-positive density");
+            if (!(rFile > 0.0)) fail("non-positive body radius");
+            const double expected = b.radius();
+            if (std::fabs(rFile - expected) > std::max(1e-6 * expected, 1e-9))
+                fail("body radius inconsistent with mass/density");
+            std::string extra;
+            if (ss >> extra) {
+                if (extra != "glow") fail("unknown body token: " + extra);
+                b.glow = true;
+                noExtra(ss, "body");
+            }
             s.bodies.push_back(b);
         } else {
-            throw std::runtime_error("unknown scene token: " + tok);
+            fail("unknown scene token: " + tok);
         }
     }
-    if (!haveGrid) throw std::runtime_error("scene missing grid line");
-    if (s.bodies.empty()) throw std::runtime_error("scene has no bodies");
+    if (!haveVersion) throw std::runtime_error("scene missing gsim header at line " + std::to_string(lineNo));
+    if (!haveGrid) throw std::runtime_error("scene missing grid line at line " + std::to_string(lineNo));
+    if (s.bodies.empty()) throw std::runtime_error("scene has no bodies at line " + std::to_string(lineNo));
     return s;
 }
 

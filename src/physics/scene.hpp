@@ -17,7 +17,8 @@ struct SceneGrid {
 };
 
 // A complete, serializable scene: bodies + simulation/grid metadata.
-// Trails, ghost/grabbed flags and glow are intentionally NOT part of a Scene.
+// Trails and ghost/grabbed flags are intentionally NOT part of a Scene;
+// Body::glow is serialized as an optional trailing token in .gsim v2.
 struct Scene {
     std::string name;
     std::vector<Body> bodies;
@@ -26,15 +27,16 @@ struct Scene {
     double refRadiusUnits = 5000.0;   // camera framing reference (world-units)
 };
 
-// Built-in presets (spec #3). n in 1..4; returns an empty Scene otherwise.
+// Built-in presets. n in 1..4; returns an empty Scene otherwise.
 Scene makeSolarSystem();
 Scene makeBinaryStars();
 Scene makeSlingshot();
 Scene makeChaos();
 Scene preset(int n);
 
-// Save / load (spec #9). Plain-text "gsim 1" format.
-// saveScene returns false on IO failure; loadScene throws std::runtime_error on parse error.
+// Save / load. Plain-text "gsim 2" format; loadScene accepts both "gsim 1" and
+// "gsim 2". saveScene returns false on IO failure; loadScene throws
+// std::runtime_error (including the line number) on parse/validation error.
 bool saveScene(const Scene& s, const std::string& path);
 Scene loadScene(const std::string& path);
 

@@ -63,7 +63,7 @@ struct Camera {
     void updateFollow(const glm::vec3& targetUnits) { if (following_) pos = targetUnits + followOffset_; }
 
     // Auto-frame a scene: place the camera to look at the origin from a diagonal, with
-    // near/far planes scaled to the scene's reference radius (spec #3 camera framing).
+    // near/far planes scaled to the scene's reference radius.
     void frameScene(double radiusUnits) {
         const float r = static_cast<float>(radiusUnits);
         pos = glm::vec3(0.0f, r * 0.45f, r * 2.2f);

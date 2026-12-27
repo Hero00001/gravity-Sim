@@ -32,12 +32,12 @@ private:
     std::vector<float> ring_;              // reused selection/hover ring vertices
 
     // The grid template only changes when the scene's grid config changes, so it is
-    // rebuilt on demand instead of every frame (spec §4.9: build once per scene config).
+    // rebuilt on demand instead of every frame (build once per scene config).
     GridConfig gridCfg_;
     std::vector<float> gridBase_;
     bool gridBaseValid_ = false;
 
-    // Uniform locations cached once at init() (spec #10) instead of re-querying per frame.
+    // Uniform locations cached once at init() instead of re-querying per frame.
     struct BodyUniforms { int model = -1, view = -1, proj = -1, objectColor = -1, isGrid = -1, glow = -1; };
     struct TrailUniforms { int view = -1, proj = -1, tintColor = -1; };
     struct StarUniforms { int view = -1, proj = -1, camPos = -1, radius = -1; };
