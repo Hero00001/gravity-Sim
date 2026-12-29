@@ -287,6 +287,21 @@ void test_reset_clears_selection() {
 }
 } // namespace
 
+void test_scene_reset_keeps_tick_monotonic() {
+    Fixture f;
+    f.load(1);
+    for (int i = 0; i < 40; ++i) f.world.step(gs::World::SIM_DT);
+    CHECK(f.world.tick == 40);
+
+    f.input.loadPreset(2);
+    CHECK(f.world.tick == 40);
+
+    for (int i = 0; i < 5; ++i) f.world.step(gs::World::SIM_DT);
+    CHECK(f.world.tick == 45);
+    f.input.resetToSnapshot();
+    CHECK(f.world.tick == 45);
+}
+
 int main() {
     test_mode_reset_on_scene_entry();
     test_focus_loss_recovery();
@@ -294,6 +309,7 @@ int main() {
     test_rmb_look_ignored_while_grabbing();
     test_deterministic_camera_movement();
     test_reset_clears_selection();
+    test_scene_reset_keeps_tick_monotonic();
     if (g_failures) { std::printf("%d failure(s) out of %d assertions\n", g_failures, g_checks); return 1; }
     std::printf("all input tests passed (%d assertions)\n", g_checks);
     return 0;

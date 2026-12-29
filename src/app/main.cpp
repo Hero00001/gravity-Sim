@@ -184,9 +184,7 @@ int main() {
         GS_LOG_INFO("recording stopped");
     };
     auto loadExperiment = [&](gs::ExperimentId id) {
-        if (app.recorder.isRecording())
-            app.recorder.onCommand({app.world.tick, gs::CommandKind::LoadExperiment,
-                                    0, 0.0, 0.0, 0.0, std::uint32_t(id)});
+        if (app.recorder.isRecording()) stopRecording();
         exitReplay();
         app.world.setFixedStepMode(false);
         app.experiments.load(gs::makeExperiment(id));
@@ -280,7 +278,7 @@ int main() {
 
         if (app.replayActive) {
             if (app.player.isPlaying() && !app.player.atEnd())
-                app.player.advanceFixed(fd * app.world.timeScale);
+                app.player.advanceFixed(fd);
             if (app.player.atEnd()) app.player.pause();
         } else {
             app.world.advance(fd);

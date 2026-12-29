@@ -230,11 +230,14 @@ int ReplayPlayer::advanceFixed(double frameDeltaSeconds) {
     if (fd > world_->config.maxFrameDelta) fd = world_->config.maxFrameDelta;
     if (fd < 0.0) fd = 0.0;
 
-    const double maxDebt = double(world_->config.maxStepsPerFrame) * World::SIM_DT;
+    // Playback runs at real time by default (one sim-second per wall second) at any
+    // frame rate; the speed multiplier scales wall-clock pace without changing ticks.
+    fd *= speed_;
+    const int stepCap = world_->config.maxStepsPerFrame * 4;
+    const double maxDebt = double(stepCap) * World::SIM_DT;
     replayAccum_ = std::min(std::max(0.0, replayAccum_), maxDebt);
     const double owed = replayAccum_ + fd;
-    const double wanted = std::min<double>(owed / World::SIM_DT + 1e-9,
-                                           double(world_->config.maxStepsPerFrame));
+    const double wanted = std::min<double>(owed / World::SIM_DT + 1e-9, double(stepCap));
     const int steps = int(wanted);
     const std::uint64_t remaining = (world_->tick < endTick_) ? (endTick_ - world_->tick) : 0;
     const int limit = int(std::min<std::uint64_t>(remaining, std::uint64_t(steps)));
@@ -428,7 +431,12 @@ void ReplayPlayer::load(const fs::path& basePath) {
                         if (haveIds) fail("duplicate ids line in checkpoint");
                         haveIds = true;
                         std::uint64_t id = 0;
-                        while (inner >> id) cp.bodyIds.push_back(id);
+                        while (inner >> id) {
+                            if (id == 0) fail("checkpoint body id must be positive");
+                            if (std::find(cp.bodyIds.begin(), cp.bodyIds.end(), id) != cp.bodyIds.end())
+                                fail("duplicate body id in checkpoint");
+                            cp.bodyIds.push_back(id);
+                        }
                         continue;
                     }
                 }

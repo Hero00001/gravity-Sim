@@ -474,6 +474,7 @@ void Input::loadPreset(int n) {
     const bool wasPaused = world_->paused;
     gs::applySceneToWorld(*world_, s);
     world_->paused = wasPaused;
+    world_->tick = tick;   // keep the timeline monotonic across scene resets
     ++sceneEpoch_;
     snapshot_ = s;
     sceneName_ = s.name;
@@ -525,6 +526,7 @@ bool Input::quickload() {
         const bool wasPaused = world_->paused;
         gs::applySceneToWorld(*world_, s);
         world_->paused = wasPaused;
+        world_->tick = tick;   // keep the timeline monotonic across scene resets
         ++sceneEpoch_;
         snapshot_ = s;
         sceneName_ = s.name;
@@ -550,6 +552,7 @@ void Input::resetToSnapshot() {
     const bool wasPaused = world_->paused;
     gs::applySceneToWorld(*world_, snapshot_);
     world_->paused = wasPaused;
+    world_->tick = tick;   // keep the timeline monotonic across scene resets
     ++sceneEpoch_;
     sceneName_ = snapshot_.name;
     gridCfg_ = toGridConfig(snapshot_.grid);

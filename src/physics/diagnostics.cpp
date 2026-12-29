@@ -116,14 +116,20 @@ void Diagnostics::sample(const World& w, std::uint64_t selectedId, std::uint64_t
 }
 
 void Diagnostics::rebaseHistory(const World& w, std::uint64_t selectedId, double upToTime) {
+    // The checkpoint state becomes the new zero-drift baseline, so both the kept
+    // samples and the appended sample share the same reference energy and angular momentum.
+    E0_ = totalEnergy(w);
+    L0_ = totalAngularMomentum(w);
+    double kinetic = 0.0;
+    for (const auto& b : w.bodies)
+        if (!b.ghost) kinetic += std::abs(0.5 * b.mass * glm::dot(b.velocity, b.velocity));
+    auditValid_ = std::abs(E0_) >= 1e-12 * kinetic;
     std::vector<DiagnosticSample> kept;
     for (const auto& s : history)
         if (s.t <= upToTime) kept.push_back(s);
-    const double E0 = totalEnergy(w);
-    const double L0 = totalAngularMomentum(w);
     for (auto& s : kept) {
-        s.dE_rel = (s.E - E0) / std::max(std::abs(E0), 1e-30);
-        s.dL_rel = (s.L - L0) / std::max(std::abs(L0), 1e-30);
+        s.dE_rel = (s.E - E0_) / std::max(std::abs(E0_), 1e-30);
+        s.dL_rel = (s.L - L0_) / std::max(std::abs(L0_), 1e-30);
     }
     history = std::move(kept);
     sample(w, selectedId);

@@ -2,6 +2,7 @@
 
 #include "physics/scene.hpp"
 #include "physics/world.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -122,10 +123,13 @@ public:
     double currentCheckpointSimTime() const { return currentCheckpointSimTime_; }
     const std::vector<std::uint64_t>& checkpointTicks() const { return checkpointTicks_; }
     void setExperimentSetup(std::function<Scene(int)> fn) { experimentSetup_ = std::move(fn); }
+    void setSpeed(double factor) { speed_ = std::min(8.0, std::max(0.1, factor)); }
+    double speed() const { return speed_; }
 
 private:
     World* world_ = nullptr;
     bool playing_ = true;
+    double speed_ = 1.0;
     double replayAccum_ = 0.0;
     std::uint64_t endTick_ = 0;
     std::uint64_t currentCheckpointTick_ = 0;

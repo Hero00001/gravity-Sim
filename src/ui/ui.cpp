@@ -256,12 +256,18 @@ void SadimUi::drawTopBar(UiContext& ctx) {
             else { ctx.world->paused = true; ctx.world->stepOnce(); }
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton("0.5x")) ctx.world->timeScale = std::max(ctx.world->timeScale / 2.0, 1e-3);
+        const bool replaying = ctx.replayActive && ctx.player != nullptr;
+        if (ImGui::SmallButton("0.5x")) {
+            if (replaying) ctx.player->setSpeed(ctx.player->speed() / 2.0);
+            else ctx.world->timeScale = std::max(ctx.world->timeScale / 2.0, 1e-3);
+        }
         ImGui::SameLine();
-        ImGui::Text("%.2g x", ctx.world->timeScale);
+        ImGui::Text("%.2g x", replaying ? ctx.player->speed() : ctx.world->timeScale);
         ImGui::SameLine();
-        if (ImGui::SmallButton("2x")) ctx.world->timeScale = std::min(ctx.world->timeScale * 2.0, 1e7);
-        ImGui::SameLine();
+        if (ImGui::SmallButton("2x")) {
+            if (replaying) ctx.player->setSpeed(ctx.player->speed() * 2.0);
+            else ctx.world->timeScale = std::min(ctx.world->timeScale * 2.0, 1e7);
+        }
         ImGui::SameLine();
         if (ImGui::SmallButton(ctx.input->hudVisible() ? "Hide panels (H)" : "Panels (H)"))
             ctx.input->setPanelsVisible(!ctx.input->hudVisible());

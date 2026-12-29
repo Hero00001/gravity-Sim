@@ -410,9 +410,74 @@ static void test_final_tick_clamp() {
     CHECK(w.bodies.size() == 9);   // command at tick 30 never applied
 }
 
+static void test_scene_reset_command_keeps_timeline() {
+    const fs::path base = fs::temp_directory_path() / "sadim_replay_reset";
+    const std::string gsim = gs::sceneToString(gs::preset(1));
+    const std::string header = "greplay 1\ngsim sadim_replay_reset.gsim\n"
+                               "dt 0.0020833333333333333\nG 6.6743e-11\n"
+                               "softening_frac 0.1\nsoftening_floor 50000\n"
+                               "solver direct\ntheta 0.5\n";
+    fs::path gsimPath = base;
+    gsimPath.replace_extension(".gsim");
+    fs::path sidecarPath = base;
+    sidecarPath.replace_extension(".greplay");
+    writeText(gsimPath, gsim);
+    // Reset at tick 5, then a body is placed at tick 6 and the run ends at tick 10.
+    writeText(sidecarPath, header +
+        "command 5 9 0 0 0 0 1\n"
+        "scenecopy 5 9\n" + gsim + "endscenecopy\n"
+        "command 6 1 1000 4.0e10 0 3.0e10 0\n"
+        "final_tick 10\n");
+
+    World w;
+    ReplayPlayer player(w);
+    player.load(base);
+    CHECK(player.endTick() == 10);
+    for (int i = 0; i < 10 && !player.atEnd(); ++i) {
+        player.applyDueCommands();
+        player.step();
+    }
+    CHECK(w.tick == 10);
+    CHECK(w.bodies.size() == 10);   // preset reload + one placed body at tick 6
+    CHECK(player.atEnd());
+    fs::remove(gsimPath);
+    fs::remove(sidecarPath);
+}
+
+static void test_duplicate_checkpoint_ids_rejected() {
+    const fs::path base = fs::temp_directory_path() / "sadim_replay_dupids";
+    const std::string gsim = gs::sceneToString(gs::preset(2));
+    const std::string header = "greplay 1\ngsim sadim_replay_dupids.gsim\n"
+                               "dt 0.0020833333333333333\nG 6.6743e-11\n"
+                               "softening_frac 0.1\nsoftening_floor 50000\n"
+                               "solver direct\ntheta 0.5\n";
+    fs::path gsimPath = base;
+    gsimPath.replace_extension(".gsim");
+    fs::path sidecarPath = base;
+    sidecarPath.replace_extension(".greplay");
+    writeText(gsimPath, gsim);
+    writeText(sidecarPath, header +
+        "checkpoint 480 1.0 4\n" + gsim + "ids 1 1 2 3\nendcheckpoint\n"
+        "final_tick 480\n");
+
+    World w;
+    ReplayPlayer player(w);
+    bool threw = false;
+    try {
+        player.load(base);
+    } catch (const std::exception& e) {
+        threw = std::string(e.what()).find("duplicate body id") != std::string::npos;
+    }
+    CHECK(threw);
+    fs::remove(gsimPath);
+    fs::remove(sidecarPath);
+}
+
 int main() {
     test_record_and_replay_frame_rate_independent();
     test_set_position_and_scene_resets();
+    test_scene_reset_command_keeps_timeline();
+    test_duplicate_checkpoint_ids_rejected();
     test_mode_guard_restores_fixed_step();
     test_checkpoint_jump_ids_and_diagnostics();
     test_final_tick_clamp();
