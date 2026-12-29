@@ -59,6 +59,7 @@ public:
     double maxAbsDRel() const;
     double maxAbsLRel() const;
     bool   auditValid() const { return auditValid_; }
+    DiagnosticConfig config() const { return cfg_; }
 
     static std::string csvHeader(const CsvMetadata& meta);
     bool writeCsv(const std::filesystem::path& file, const CsvMetadata& meta) const;

@@ -174,15 +174,8 @@ Scene preset(int n) {
     }
 }
 
-bool saveScene(const Scene& s, const std::string& path) {
-    std::error_code ec;
-    const fs::path outPath(path);
-    if (!outPath.parent_path().empty()) {
-        fs::create_directories(outPath.parent_path(), ec);
-        if (ec) return false;
-    }
-    std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
+std::string sceneToString(const Scene& s) {
+    std::ostringstream out;
     out.imbue(std::locale::classic());
     out << std::setprecision(17);
     out << "gsim 2\n";
@@ -200,12 +193,34 @@ bool saveScene(const Scene& s, const std::string& path) {
         if (b.glow) out << " glow";
         out << "\n";
     }
+    return out.str();
+}
+
+bool saveScene(const Scene& s, const std::string& path) {
+    std::error_code ec;
+    const fs::path outPath(path);
+    if (!outPath.parent_path().empty()) {
+        fs::create_directories(outPath.parent_path(), ec);
+        if (ec) return false;
+    }
+    std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.imbue(std::locale::classic());
+    out << sceneToString(s);
     return static_cast<bool>(out);
 }
 
 Scene loadScene(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("cannot open scene file: " + path);
+    in.imbue(std::locale::classic());
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    return sceneFromString(buf.str());
+}
+
+Scene sceneFromString(const std::string& text) {
+    std::istringstream in(text);
     in.imbue(std::locale::classic());
 
     Scene s;

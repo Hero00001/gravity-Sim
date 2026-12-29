@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cmath>
 #include <algorithm>
+#include <functional>
 
 namespace gs {
 
@@ -30,6 +31,7 @@ public:
     std::shared_ptr<IForceModel> forceModel;
     std::shared_ptr<IIntegrator> integrator;
     std::uint64_t tick = 0;              // incremented once per integration step
+    std::function<void(const World&)> stepObserver;  // called after every integration step
 
     World()
         : forceModel(std::make_shared<NewtonianForceModel>()),

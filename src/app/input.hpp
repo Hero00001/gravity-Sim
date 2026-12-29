@@ -4,11 +4,13 @@
 #include "physics/world.hpp"
 #include "physics/scene.hpp"
 #include "physics/orbital_elements.hpp"
+#include "physics/replay.hpp"
 #include "render/camera.hpp"
 #include "render/grid.hpp"
 #include <GLFW/glfw3.h>
 #include <cstdint>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <glm/glm.hpp>
 
@@ -64,8 +66,14 @@ public:
     bool lastSaveOk() const { return lastSaveOk_; }
     void resetToSnapshot();                             // F10
     void setGridMode(gs::render::GridMode m) { gridCfg_.mode = m; }
+    void adoptScene(const std::string& name, double refRadiusUnits);
+    void setCommandSink(std::function<void(const gs::ReplayCommand&)> sink) {
+        commandSink_ = std::move(sink);
+    }
     bool snapVelocity(gs::SnapKind kind);
     const gs::render::GridConfig& gridConfig() const { return gridCfg_; }
+    gs::SceneGrid sceneGrid() const { return toSceneGrid(gridCfg_); }
+    double refRadiusUnits() const { return refRadiusUnits_; }
     const std::string& sceneName() const { return sceneName_; }
 
 private:
@@ -113,7 +121,11 @@ private:
     std::uint64_t pickBody(float px, float py);
     glm::vec3 grabPlanePointUnits(float px, float py);
     void dropGhostBodies();
+    void emitCommand(gs::CommandKind kind, std::uint64_t bodyId = 0,
+                     double p1 = 0.0, double p2 = 0.0, double p3 = 0.0,
+                     std::uint32_t flags = 0) const;
 
+    std::function<void(const gs::ReplayCommand&)> commandSink_;
     static gs::render::GridConfig toGridConfig(const gs::SceneGrid& g);
     static gs::SceneGrid toSceneGrid(const gs::render::GridConfig& c);
     std::string quicksavePath() const;

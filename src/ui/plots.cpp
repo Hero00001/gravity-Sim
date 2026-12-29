@@ -1,6 +1,7 @@
 #include "ui/plots.hpp"
 #include "physics/constants.hpp"
 #include "physics/diagnostics.hpp"
+#include "physics/experiment.hpp"
 #include "physics/orbital_elements.hpp"
 #include "physics/world.hpp"
 #include <implot.h>
@@ -17,7 +18,8 @@ constexpr double kPi = 3.14159265358979323846;
 }
 
 bool DiagnosticsPlots::draw(const gs::Diagnostics& diag, const gs::CsvMetadata& meta,
-                            const gs::World& world) {
+                            const gs::World& world,
+                            const std::vector<gs::ChartSeries>* experimentSeries) {
     bool exportCsv = false;
 
     std::vector<double> t, de, dl, sep, speed;
@@ -118,6 +120,21 @@ bool DiagnosticsPlots::draw(const gs::Diagnostics& diag, const gs::CsvMetadata& 
                 ImPlot::EndPlot();
             }
             ImGui::EndTabItem();
+        }
+        if (experimentSeries && !experimentSeries->empty()) {
+            if (ImGui::BeginTabItem("Experiment")) {
+                const std::string& title = experimentSeries->front().title;
+                if (ImPlot::BeginPlot(title.c_str(), ImVec2(-1, -1))) {
+                    ImPlot::SetupAxes(experimentSeries->front().xLabel.c_str(),
+                                      experimentSeries->front().yLabel.c_str(), 0, 0);
+                    for (const auto& s : *experimentSeries) {
+                        if (s.x.size() != s.y.size() || s.x.empty()) continue;
+                        ImPlot::PlotLine(s.title.c_str(), s.x.data(), s.y.data(), int(s.x.size()));
+                    }
+                    ImPlot::EndPlot();
+                }
+                ImGui::EndTabItem();
+            }
         }
         ImGui::EndTabBar();
     }

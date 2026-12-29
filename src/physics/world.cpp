@@ -71,7 +71,7 @@ void World::step(double dt) {
 
 void World::stepCore(double dt) {
     const std::size_t n = bodies.size();
-    if (n < 2) { simTime += dt; ++tick; return; }
+    if (n < 2) { simTime += dt; ++tick; if (stepObserver) stepObserver(*this); return; }
 
     auto acc = computeAccelerations();
     for (std::size_t i = 0; i < n; ++i)
@@ -86,6 +86,7 @@ void World::stepCore(double dt) {
     mergeOverlaps();
     simTime += dt;
     ++tick;
+    if (stepObserver) stepObserver(*this);
 }
 
 int World::advance(double frameDeltaSeconds) {

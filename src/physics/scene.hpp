@@ -39,6 +39,8 @@ Scene preset(int n);
 // std::runtime_error (including the line number) on parse/validation error.
 bool saveScene(const Scene& s, const std::string& path);
 Scene loadScene(const std::string& path);
+std::string sceneToString(const Scene& s);
+Scene sceneFromString(const std::string& text);
 
 // World <-> Scene bridge. Used to load a scene into the live sim and to snapshot
 // the current state for the F10 reset key (reset == re-apply the last loaded scene).

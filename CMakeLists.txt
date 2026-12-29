@@ -70,7 +70,9 @@ add_library(sadim_core STATIC
   src/physics/scene.cpp
   src/physics/barnes_hut.cpp
   src/physics/diagnostics.cpp
-  src/physics/orbital_elements.cpp)
+  src/physics/orbital_elements.cpp
+  src/physics/experiment.cpp
+  src/physics/replay.cpp)
 target_include_directories(sadim_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   ${GLM_INCLUDE_DIR})
@@ -172,3 +174,11 @@ add_test(NAME event_queue COMMAND test_event_queue)
 add_executable(test_camera_framing tests/test_camera_framing.cpp)
 target_link_libraries(test_camera_framing PRIVATE sadim_core)
 add_test(NAME camera_framing COMMAND test_camera_framing)
+
+add_executable(test_experiments tests/test_experiments.cpp)
+target_link_libraries(test_experiments PRIVATE sadim_core)
+add_test(NAME experiments COMMAND test_experiments)
+
+add_executable(test_replay tests/test_replay.cpp)
+target_link_libraries(test_replay PRIVATE sadim_core)
+add_test(NAME replay COMMAND test_replay)

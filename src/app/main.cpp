@@ -10,11 +10,16 @@
 #include "render/grid.hpp"
 #include "physics/constants.hpp"
 #include "physics/diagnostics.hpp"
+#include "physics/experiment.hpp"
 #include "physics/orbital_elements.hpp"
+#include "physics/replay.hpp"
 #include "ui/gl_state.hpp"
 #include "ui/ui.hpp"
 
 #include <algorithm>
+#include <filesystem>
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -23,6 +28,14 @@ struct App {
     gs::render::Camera cam;
     gs::app::Input input;
     gs::app::EventQueue events;
+    gs::Diagnostics diag;
+    gs::ExperimentRunner experiments{world, diag};
+    gs::ReplayRecorder recorder;
+    gs::ReplayPlayer player{world};
+    bool replayActive = false;
+    bool replayWasActive = false;
+    bool fixedBeforeReplay = false;
+    fs::path replayBase = gs::core::Paths::dataDir() / "replay_run";
 };
 App* g_app = nullptr;
 
@@ -124,13 +137,111 @@ int main() {
     }
     GS_LOG_INFO("renderer and instrument UI initialized");
 
-    gs::Diagnostics diag;
     gs::DiagnosticConfig diagCfg;
     diagCfg.maxHistory = 2000;
-    diag.begin(app.world, 0, diagCfg);
+    app.diag.begin(app.world, 0, diagCfg);
+    std::uint64_t epoch = 0;
+    std::uint64_t lastAppEpoch = 0;
+    std::uint64_t lastInputEpoch = app.input.sceneEpoch();
     double lastSimTime = app.world.simTime;
-    std::uint64_t lastSceneEpoch = app.input.sceneEpoch();
     double sampleAccum = 0.0;
+
+    app.input.setCommandSink([&](const gs::ReplayCommand& cmd) {
+        if (app.recorder.isRecording()) app.recorder.onCommand(cmd);
+    });
+    app.world.stepObserver = [&](const gs::World&) {
+        if (app.experiments.active() && !app.replayActive) {
+            app.diag.sample(app.world, app.input.selectedId());
+            app.experiments.onStep();
+        }
+    };
+
+    auto togglePlay = [&]() {
+        if (app.replayActive) {
+            if (app.player.isPlaying()) app.player.pause();
+            else app.player.play();
+        } else {
+            app.world.paused = !app.world.paused;
+        }
+    };
+    auto singleStep = [&]() {
+        if (app.replayActive) {
+            app.player.applyDueCommands();
+            app.player.step();
+        } else {
+            app.world.paused = true;
+            app.world.stepOnce();
+        }
+    };
+    auto loadExperiment = [&](gs::ExperimentId id) {
+        if (app.recorder.isRecording())
+            app.recorder.onCommand({app.world.tick, gs::CommandKind::LoadExperiment,
+                                    0, 0.0, 0.0, 0.0, std::uint32_t(id)});
+        app.replayActive = false;
+        app.replayWasActive = false;
+        app.world.setFixedStepMode(false);
+        app.experiments.load(gs::makeExperiment(id));
+        app.input.adoptScene(app.experiments.definition().title, app.experiments.refRadiusUnits());
+        ++epoch;
+        GS_LOG_INFO("experiment loaded: " << app.experiments.definition().title);
+    };
+    auto exportExperimentCsv = [&]() {
+        if (!app.experiments.active()) return false;
+        const fs::path path = gs::core::Paths::dataDir() / "experiment_results.csv";
+        if (!app.experiments.writeCsv(path)) {
+            GS_LOG_ERROR("experiment CSV export failed: " << path.string());
+            return false;
+        }
+        GS_LOG_INFO("experiment CSV written to " << path.string());
+        return true;
+    };
+    auto startRecording = [&]() {
+        if (app.replayActive) return false;
+        try {
+            app.world.setFixedStepMode(true);
+            const gs::Scene initial = gs::snapshotFromWorld(
+                app.world, app.input.sceneName(), app.input.sceneGrid(),
+                app.input.refRadiusUnits());
+            app.recorder.begin(app.world, initial, app.replayBase);
+            GS_LOG_INFO("recording started at " << app.replayBase.string());
+            return true;
+        } catch (const std::exception& e) {
+            GS_LOG_ERROR("recording failed: " << e.what());
+            return false;
+        }
+    };
+    auto stopRecording = [&]() {
+        app.recorder.stop();
+        GS_LOG_INFO("recording stopped");
+    };
+    auto startReplay = [&]() {
+        try {
+            app.recorder.stop();
+            app.player.setExperimentSetup([](int id) {
+                return gs::makeExperiment(static_cast<gs::ExperimentId>(id)).makeSetup();
+            });
+            app.fixedBeforeReplay = app.world.fixedStepMode();
+            app.replayWasActive = true;
+            app.player.load(app.replayBase);
+            app.replayActive = true;
+            ++epoch;
+            GS_LOG_INFO("replay loaded from " << app.replayBase.string());
+            return true;
+        } catch (const std::exception& e) {
+            GS_LOG_ERROR("replay load failed: " << e.what());
+            return false;
+        }
+    };
+    auto replayJump = [&](std::uint64_t tick) {
+        if (!app.replayActive) return false;
+        app.player.jumpToCheckpoint(tick);
+        ++epoch;
+        return true;
+    };
+    auto applyAuditOptions = [&](double frac, double floor, double dt) {
+        app.experiments.setAuditOptions(frac, floor, dt);
+        ++epoch;
+    };
 
     double last = glfwGetTime();
     while (!glfwWindowShouldClose(win)) {
@@ -151,17 +262,35 @@ int main() {
         app.input.update(backend, ctx);
         if (app.input.quitRequested) glfwSetWindowShouldClose(win, GLFW_TRUE);
 
-        app.world.advance(fd);
-
-        if (app.input.sceneEpoch() != lastSceneEpoch || app.world.simTime < lastSimTime) {
-            diag.begin(app.world, app.input.selectedId(), diagCfg);
-            lastSceneEpoch = app.input.sceneEpoch();
+        if (app.replayActive) {
+            if (app.player.isPlaying() && !app.player.atEnd())
+                app.player.advanceFixed(fd);
+            if (app.player.atEnd()) app.player.pause();
+        } else {
+            app.world.advance(fd);
+            if (app.recorder.isRecording()) app.recorder.onTick(app.world);
         }
-        lastSimTime = app.world.simTime;
-        sampleAccum += fd;
-        if (sampleAccum >= 0.08) {
-            sampleAccum = 0.0;
-            diag.sample(app.world, app.input.selectedId());
+
+        if (app.input.sceneEpoch() != lastInputEpoch && app.replayWasActive &&
+            !app.replayActive && !app.recorder.isRecording()) {
+            app.world.setFixedStepMode(app.fixedBeforeReplay);
+            app.replayWasActive = false;
+        }
+        if (app.input.sceneEpoch() != lastInputEpoch || app.world.simTime < lastSimTime ||
+            epoch != lastAppEpoch) {
+            app.diag.begin(app.world, app.input.selectedId(), diagCfg);
+            lastInputEpoch = app.input.sceneEpoch();
+            lastAppEpoch = epoch;
+            lastSimTime = app.world.simTime;
+        }
+        // The step observer samples diagnostics for every experiment tick; other runs
+        // sample on a wall-clock cadence.
+        if (!app.experiments.active() || app.replayActive) {
+            sampleAccum += fd;
+            if (sampleAccum >= 0.08) {
+                sampleAccum = 0.0;
+                app.diag.sample(app.world, app.input.selectedId());
+            }
         }
 
         gs::render::ConicOverlay conic;
@@ -187,7 +316,20 @@ int main() {
                           app.input.selectedId(), app.input.hoverId(), conicPtr);
         }
 
-        gs::ui::UiContext uiCtx{&app.world, &app.input, &app.cam, &diag, float(1.0 / std::max(fd, 1e-3))};
+        gs::ui::UiContext uiCtx{&app.world, &app.input, &app.cam, &app.diag,
+                                &app.experiments, &app.recorder, &app.player,
+                                app.replayActive, float(1.0 / std::max(fd, 1e-3))};
+        uiCtx.togglePlay = togglePlay;
+        uiCtx.singleStep = singleStep;
+        uiCtx.loadExperiment = loadExperiment;
+        uiCtx.exportExperimentCsv = exportExperimentCsv;
+        uiCtx.startRecording = startRecording;
+        uiCtx.stopRecording = stopRecording;
+        uiCtx.startReplay = startReplay;
+        uiCtx.replayTogglePlay = togglePlay;
+        uiCtx.replayStep = singleStep;
+        uiCtx.replayJump = replayJump;
+        uiCtx.applyAuditOptions = applyAuditOptions;
         ui.draw(uiCtx);
         {
             gs::ui::GlStateGuard guard;

@@ -58,9 +58,33 @@ void Input::reconcileHeldButtons(IGlfwBackend& backend) {
 void Input::dropGhostBodies() {
     if (!world_) return;
     for (auto it = world_->bodies.begin(); it != world_->bodies.end();) {
-        if (it->ghost) it = world_->bodies.erase(it);
-        else ++it;
+        if (it->ghost) {
+            emitCommand(gs::CommandKind::CancelPlace, it->id);
+            it = world_->bodies.erase(it);
+        } else ++it;
     }
+}
+
+void Input::emitCommand(gs::CommandKind kind, std::uint64_t bodyId,
+                        double p1, double p2, double p3, std::uint32_t flags) const {
+    if (!commandSink_ || !world_) return;
+    gs::ReplayCommand cmd;
+    cmd.tick = world_->tick;
+    cmd.kind = kind;
+    cmd.bodyId = bodyId;
+    cmd.p1 = p1; cmd.p2 = p2; cmd.p3 = p3;
+    cmd.flags = flags;
+    commandSink_(cmd);
+}
+
+void Input::adoptScene(const std::string& name, double refRadiusUnits) {
+    resetInteraction();
+    sceneName_ = name;
+    refRadiusUnits_ = refRadiusUnits;
+    gridCfg_.mode = gs::render::GridMode::Flat;
+    if (world_) snapshot_ = gs::snapshotFromWorld(*world_, name, toSceneGrid(gridCfg_), refRadiusUnits);
+    ++sceneEpoch_;
+    if (cam_) cam_->frameScene(refRadiusUnits);
 }
 
 void Input::update(IGlfwBackend& backend, InputContext& ctx) {
@@ -123,7 +147,11 @@ bool Input::snapVelocity(gs::SnapKind kind) {
     for (auto& b : world_->bodies) {
         if (b.id == target) {
             OrbitalAnalyzer analyzer;
-            return analyzer.snapVelocity(b, *world_, kind);
+            if (!analyzer.snapVelocity(b, *world_, kind)) return false;
+            emitCommand(kind == gs::SnapKind::Circular ? gs::CommandKind::SnapCircular
+                                                       : gs::CommandKind::SnapEscape,
+                        target, 0.0, 0.0, 0.0, mode_ == Mode::Placing ? 1u : 0u);
+            return true;
         }
     }
     return false;
@@ -189,14 +217,24 @@ void Input::startPlacing() {
     b.position = glm::dvec3(spawnUnits) * double(gs::UNIT);
     placingId_ = world_->spawn(b);
     mode_ = Mode::Placing;
+    emitCommand(gs::CommandKind::PlaceBody, placingId_, b.position.x, b.position.y, b.position.z, 1u);
 }
 
 void Input::finishPlacing(bool cancel) {
     if (mode_ != Mode::Placing) return;
-    if (cancel) world_->removeById(placingId_);
-    else
+    if (cancel) {
+        world_->removeById(placingId_);
+        emitCommand(gs::CommandKind::CancelPlace, placingId_);
+    } else {
         for (auto& b : world_->bodies)
-            if (b.id == placingId_) { b.ghost = false; break; }
+            if (b.id == placingId_) {
+                b.ghost = false;
+                emitCommand(gs::CommandKind::SetMass, b.id, b.mass);
+                emitCommand(gs::CommandKind::SetVelocity, b.id,
+                            b.velocity.x, b.velocity.y, b.velocity.z);
+                break;
+            }
+    }
     mode_ = Mode::Idle;
     placingId_ = 0;
 }
@@ -262,6 +300,7 @@ void Input::onMouseButton(int button, int action) {
                         if (sp > 1e8) v *= 1e8 / sp;                          // clamp fling speed
                         b.velocity = v;
                         b.grabbed = false;
+                        emitCommand(gs::CommandKind::SetVelocity, b.id, v.x, v.y, v.z);
                         break;
                     }
                 }
@@ -310,9 +349,14 @@ void Input::onKey(int key, int action, int) {
     if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
 
     if (key == GLFW_KEY_Q) quitRequested = true;
-    if (key == GLFW_KEY_P && action == GLFW_PRESS) world_->paused = !world_->paused;
-    if (key == GLFW_KEY_PERIOD && world_->paused && action == GLFW_PRESS)
+    if (key == GLFW_KEY_P && action == GLFW_PRESS) {
+        world_->paused = !world_->paused;
+        emitCommand(gs::CommandKind::TogglePause, 0, 0.0, 0.0, 0.0, world_->paused ? 1u : 0u);
+    }
+    if (key == GLFW_KEY_PERIOD && world_->paused && action == GLFW_PRESS) {
         world_->stepOnce();                                   // single-step while paused
+        emitCommand(gs::CommandKind::SingleStep);
+    }
 
     if (key == GLFW_KEY_LEFT_BRACKET && action == GLFW_PRESS && trailCapIdx_ > 0) {
         --trailCapIdx_;
@@ -363,6 +407,7 @@ void Input::onKey(int key, int action, int) {
     // Delete removes the selected body.
     if (key == GLFW_KEY_DELETE && action == GLFW_PRESS && selectedId_ != 0) {
         if (followId_ == selectedId_) { cam_->stopFollow(); followId_ = 0; }
+        emitCommand(gs::CommandKind::RemoveBody, selectedId_);
         world_->removeById(selectedId_);
         selectedId_ = 0;
     }
@@ -427,6 +472,7 @@ void Input::loadPreset(int n) {
     sceneName_ = s.name;
     gridCfg_ = toGridConfig(s.grid);
     refRadiusUnits_ = s.refRadiusUnits;
+    emitCommand(gs::CommandKind::LoadPreset, 0, 0.0, 0.0, 0.0, std::uint32_t(n));
     resetInteraction();
     if (cam_) cam_->frameScene(s.refRadiusUnits);
 }

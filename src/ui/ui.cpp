@@ -234,10 +234,27 @@ void SadimUi::drawTopBar(UiContext& ctx) {
         ImGui::TextDisabled("%d bodies  ·  %s", int(ctx.world->bodies.size()),
                             fmtDuration(ctx.world->simTime).c_str());
 
+        if (ctx.recorder && ctx.recorder->isRecording()) {
+            ImGui::SameLine(0.0f, 12.0f);
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "REC  tick %llu",
+                               (unsigned long long)ctx.world->tick);
+        } else if (ctx.replayActive && ctx.player) {
+            ImGui::SameLine(0.0f, 12.0f);
+            ImGui::TextDisabled("REPLAY  tick %llu", (unsigned long long)ctx.world->tick);
+        }
+
         ImGui::SameLine(0.0f, 20.0f);
-        if (ImGui::SmallButton(ctx.world->paused ? "Play" : "Pause")) ctx.world->paused = !ctx.world->paused;
+        const bool playing = ctx.replayActive && ctx.player
+                           ? ctx.player->isPlaying() : !ctx.world->paused;
+        if (ImGui::SmallButton(playing ? "Pause" : "Play")) {
+            if (ctx.togglePlay) ctx.togglePlay();
+            else ctx.world->paused = !ctx.world->paused;
+        }
         ImGui::SameLine();
-        if (ImGui::SmallButton("Step")) { ctx.world->paused = true; ctx.world->stepOnce(); }
+        if (ImGui::SmallButton("Step")) {
+            if (ctx.singleStep) ctx.singleStep();
+            else { ctx.world->paused = true; ctx.world->stepOnce(); }
+        }
         ImGui::SameLine();
         if (ImGui::SmallButton("0.5x")) ctx.world->timeScale = std::max(ctx.world->timeScale / 2.0, 1e-3);
         ImGui::SameLine();
@@ -286,15 +303,127 @@ void SadimUi::drawLeftDrawer(UiContext& ctx) {
             if (!ctx.input->snapVelocity(gs::SnapKind::Escape))
                 pushToast("Snap needs a placing or selected light body near an attractor", true);
 
+        if (mode_ == UiMode::Lab) drawExperimentPanel(ctx);
         if (mode_ == UiMode::Validate) {
             ImGui::Separator();
             ImGui::TextDisabled("NUMERICAL AUDIT");
             bool fixed = ctx.world->fixedStepMode();
             if (ImGui::Checkbox("Fixed step (SIM_DT only)", &fixed)) ctx.world->setFixedStepMode(fixed);
             ImGui::Text("tick: %llu", static_cast<unsigned long long>(ctx.world->tick));
+            ImGui::Separator();
+            drawReplayPanel(ctx);
         }
     }
     ImGui::End();
+}
+
+void SadimUi::drawExperimentPanel(UiContext& ctx) {
+    ImGui::Separator();
+    ImGui::TextDisabled("GUIDED EXPERIMENTS");
+    const gs::ExperimentId ids[3] = {gs::ExperimentId::KeplerThirdLaw,
+                                     gs::ExperimentId::SlingshotDeltaV,
+                                     gs::ExperimentId::ConservationAudit};
+    const char* titles[3] = {"Kepler's third law", "Slingshot delta-v", "Conservation audit"};
+    for (int i = 0; i < 3; ++i) {
+        const std::string btn = std::string("Load setup  ") + titles[i];
+        if (ImGui::Button(btn.c_str(), ImVec2(-1.0f, 0.0f)) && ctx.loadExperiment)
+            ctx.loadExperiment(ids[i]);
+    }
+    if (!ctx.experiments || !ctx.experiments->active()) return;
+    const auto& def = ctx.experiments->definition();
+    const auto r = ctx.experiments->result();
+    ImGui::Separator();
+    ImGui::TextWrapped("%s", def.title.c_str());
+    ImGui::TextWrapped("%s", def.instructions.c_str());
+    ImGui::TextColored(ImVec4(theme_.annotationViolet.r, theme_.annotationViolet.g,
+                              theme_.annotationViolet.b, 1.0f),
+                       "%s", def.analyticRelation.c_str());
+
+    if (def.id == gs::ExperimentId::ConservationAudit) {
+        ImGui::Separator();
+        ImGui::TextDisabled("AUDIT SETTINGS");
+        double frac = ctx.experiments->softeningFrac();
+        double floor = ctx.experiments->softeningFloor();
+        double dt = ctx.experiments->auditDt();
+        float fracSlider = float(frac);
+        if (ImGui::SliderFloat("softening frac", &fracSlider, 0.0f, 0.5f, "%.3f")) {
+            frac = fracSlider;
+            if (ctx.applyAuditOptions) ctx.applyAuditOptions(frac, floor, dt);
+        }
+        if (ImGui::InputDouble("softening floor (m)", &floor, 0.0, 0.0, "%.4g"))
+            if (ctx.applyAuditOptions) ctx.applyAuditOptions(frac, floor, dt);
+        if (ImGui::SmallButton("dt 1/480 s") && ctx.applyAuditOptions)
+            ctx.applyAuditOptions(frac, floor, gs::World::SIM_DT);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("dt 1 s") && ctx.applyAuditOptions)
+            ctx.applyAuditOptions(frac, floor, 1.0);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("dt 10 s") && ctx.applyAuditOptions)
+            ctx.applyAuditOptions(frac, floor, 10.0);
+    }
+
+    ImGui::Separator();
+    ImGui::TextDisabled("MEASURED");
+    for (const auto& [k, v] : r.measured)
+        if (std::isfinite(v)) ImGui::Text("%s: %.8g", k.c_str(), v);
+    ImGui::TextDisabled("EXPECTED");
+    for (const auto& [k, v] : r.expected)
+        if (std::isfinite(v)) ImGui::Text("%s: %.8g", k.c_str(), v);
+    if (!r.verdict.empty()) {
+        ImGui::Separator();
+        if (r.passed) ImGui::TextColored(ImVec4(0.6f, 0.9f, 0.7f, 1.0f), "PASS");
+        else ImGui::TextDisabled("IN PROGRESS");
+        ImGui::TextWrapped("%s", r.verdict.c_str());
+    }
+    if (ImGui::Button("Export results CSV", ImVec2(-1.0f, 0.0f)) && ctx.exportExperimentCsv) {
+        if (ctx.exportExperimentCsv()) pushToast("Experiment results CSV written");
+        else pushToast("Could not write experiment results CSV", true);
+    }
+}
+
+void SadimUi::drawReplayPanel(UiContext& ctx) {
+    ImGui::TextDisabled("DETERMINISTIC REPLAY");
+    const bool rec = ctx.recorder && ctx.recorder->isRecording();
+    if (!rec) {
+        if (ImGui::Button("Record run", ImVec2(-1.0f, 0.0f)) && ctx.startRecording) {
+            if (ctx.startRecording()) pushToast("Recording started");
+            else pushToast("Recording failed — see sadim.log", true);
+        }
+    } else if (ImGui::Button("Stop recording", ImVec2(-1.0f, 0.0f)) && ctx.stopRecording) {
+        ctx.stopRecording();
+        pushToast("Recording stopped");
+    }
+    if (ImGui::Button("Replay from saved run", ImVec2(-1.0f, 0.0f)) && ctx.startReplay) {
+        if (ctx.startReplay()) pushToast("Replay loaded");
+        else pushToast("No saved replay — record a run first", true);
+    }
+    if (ctx.player) {
+        if (ImGui::SmallButton(ctx.player->isPlaying() ? "Pause replay" : "Play replay") &&
+            ctx.replayTogglePlay)
+            ctx.replayTogglePlay();
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Single step") && ctx.replayStep) ctx.replayStep();
+
+        const auto& ticks = ctx.player->checkpointTicks();
+        if (!ticks.empty()) {
+            checkpointIdx_ = std::clamp(checkpointIdx_, 0, int(ticks.size()) - 1);
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##checkpoint",
+                                  ("Checkpoint tick " + std::to_string(ticks[std::size_t(checkpointIdx_)])).c_str())) {
+                for (int i = 0; i < int(ticks.size()); ++i) {
+                    const std::string label = "tick " + std::to_string(ticks[std::size_t(i)]);
+                    if (ImGui::Selectable(label.c_str(), i == checkpointIdx_)) checkpointIdx_ = i;
+                }
+                ImGui::EndCombo();
+            }
+            if (ImGui::Button("Jump to checkpoint", ImVec2(-1.0f, 0.0f)) && ctx.replayJump)
+                ctx.replayJump(ticks[std::size_t(checkpointIdx_)]);
+        }
+        ImGui::TextDisabled("tick %llu / %llu  ·  %s",
+                            (unsigned long long)ctx.world->tick,
+                            (unsigned long long)ctx.player->endTick(),
+                            ctx.player->isPlaying() ? "playing" : "paused");
+    }
 }
 
 void SadimUi::drawRightDrawer(UiContext& ctx) {
@@ -380,7 +509,11 @@ void SadimUi::drawBottomDock(UiContext& ctx) {
         meta.solver = ctx.world->bodies.size() > 64 ? "barnes-hut" : "direct";
         meta.theta = 0.5;
         meta.scenario = ctx.input->sceneName();
-        if (plots_.draw(*ctx.diag, meta, *ctx.world)) {
+        const std::vector<gs::ChartSeries> experimentSeries =
+            (ctx.experiments && ctx.experiments->active()) ? ctx.experiments->chartData()
+                                                          : std::vector<gs::ChartSeries>{};
+        if (plots_.draw(*ctx.diag, meta, *ctx.world,
+                        experimentSeries.empty() ? nullptr : &experimentSeries)) {
             const fs::path path = gs::core::Paths::dataDir() / "diagnostics.csv";
             if (ctx.diag->writeCsv(path, meta))
                 pushToast("CSV written to " + path.string(), false);
@@ -403,9 +536,15 @@ void SadimUi::drawRibbon(UiContext& ctx) {
         ImGui::Text("2. Hold right mouse to grow mass, scroll to push or pull, C for a circular orbit.");
         ImGui::Text("3. Use the time controls above, or P to pause and . to single-step.");
         ImGui::Separator();
-        if (ImGui::Button("Pause / Play (P)")) ctx.world->paused = !ctx.world->paused;
+        if (ImGui::Button("Pause / Play (P)")) {
+            if (ctx.togglePlay) ctx.togglePlay();
+            else ctx.world->paused = !ctx.world->paused;
+        }
         ImGui::SameLine();
-        if (ImGui::Button("Step (.)")) { ctx.world->paused = true; ctx.world->stepOnce(); }
+        if (ImGui::Button("Step (.)")) {
+            if (ctx.singleStep) ctx.singleStep();
+            else { ctx.world->paused = true; ctx.world->stepOnce(); }
+        }
         ImGui::SameLine();
         if (ImGui::Button("Got it — hide")) ribbonOpen_ = false;
     }
