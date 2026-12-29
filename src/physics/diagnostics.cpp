@@ -115,6 +115,20 @@ void Diagnostics::sample(const World& w, std::uint64_t selectedId, std::uint64_t
         history.erase(history.begin(), history.end() - std::ptrdiff_t(cfg_.maxHistory));
 }
 
+void Diagnostics::rebaseHistory(const World& w, std::uint64_t selectedId, double upToTime) {
+    std::vector<DiagnosticSample> kept;
+    for (const auto& s : history)
+        if (s.t <= upToTime) kept.push_back(s);
+    const double E0 = totalEnergy(w);
+    const double L0 = totalAngularMomentum(w);
+    for (auto& s : kept) {
+        s.dE_rel = (s.E - E0) / std::max(std::abs(E0), 1e-30);
+        s.dL_rel = (s.L - L0) / std::max(std::abs(L0), 1e-30);
+    }
+    history = std::move(kept);
+    sample(w, selectedId);
+}
+
 double Diagnostics::maxAbsDRel() const {
     double m = 0.0;
     for (const auto& s : history)

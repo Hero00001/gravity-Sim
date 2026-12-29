@@ -526,6 +526,8 @@ bool ExperimentRunner::writeCsv(const std::filesystem::path& file) const {
     out << "# analytic_relation " << def_.analyticRelation << "\n";
     out << "# G " << G << "\n";
     out << "# dt " << ctx_.dt << "\n";
+    out << "# solver " << (world_->bodies.size() > 64 ? "barnes-hut" : "direct") << "\n";
+    out << "# theta 0.5\n";
     out << "# softening_frac " << ctx_.softeningFrac << "\n";
     out << "# softening_floor " << ctx_.softeningFloor << "\n";
     out << "# scenario " << def_.title << "\n";

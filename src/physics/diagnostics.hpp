@@ -61,6 +61,10 @@ public:
     bool   auditValid() const { return auditValid_; }
     DiagnosticConfig config() const { return cfg_; }
 
+    // Keeps samples up to `upToTime`, rebases their relative drift on the world's
+    // current baseline, and appends the current state as the latest sample.
+    void rebaseHistory(const World& w, std::uint64_t selectedId, double upToTime);
+
     static std::string csvHeader(const CsvMetadata& meta);
     bool writeCsv(const std::filesystem::path& file, const CsvMetadata& meta) const;
 

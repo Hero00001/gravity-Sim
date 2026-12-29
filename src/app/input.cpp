@@ -66,14 +66,16 @@ void Input::dropGhostBodies() {
 }
 
 void Input::emitCommand(gs::CommandKind kind, std::uint64_t bodyId,
-                        double p1, double p2, double p3, std::uint32_t flags) const {
+                        double p1, double p2, double p3, std::uint32_t flags,
+                        std::uint64_t tickOverride, std::string sceneSnapshot) const {
     if (!commandSink_ || !world_) return;
     gs::ReplayCommand cmd;
-    cmd.tick = world_->tick;
+    cmd.tick = tickOverride ? tickOverride : world_->tick;
     cmd.kind = kind;
     cmd.bodyId = bodyId;
     cmd.p1 = p1; cmd.p2 = p2; cmd.p3 = p3;
     cmd.flags = flags;
+    cmd.sceneSnapshot = std::move(sceneSnapshot);
     commandSink_(cmd);
 }
 
@@ -337,6 +339,8 @@ void Input::onScroll(double yoffset) {
             const glm::vec3 away = (d > 1e-3f) ? (units - cam_->pos) / d : cam_->front();
             const glm::vec3 moved = units + away * float(yoffset) * 0.1f * d;
             b.position = glm::dvec3(moved) * double(gs::UNIT);
+            emitCommand(gs::CommandKind::SetPosition, b.id,
+                        b.position.x, b.position.y, b.position.z);
         }
     } else {
         const float d = std::max(glm::length(cam_->pos), 500.0f);
@@ -431,6 +435,8 @@ void Input::onKey(int key, int action, int) {
             if (key == GLFW_KEY_RIGHT) delta += cam_->right();
             if (key == GLFW_KEY_LEFT)  delta -= cam_->right();
             b.position = glm::dvec3(units + delta * stepUnits) * double(gs::UNIT);
+            emitCommand(gs::CommandKind::SetPosition, b.id,
+                        b.position.x, b.position.y, b.position.z);
             break;
         }
     }
@@ -464,6 +470,7 @@ void Input::loadPreset(int n) {
     if (!world_) return;
     gs::Scene s = gs::preset(n);
     if (s.bodies.empty()) return;
+    const std::uint64_t tick = world_->tick;
     const bool wasPaused = world_->paused;
     gs::applySceneToWorld(*world_, s);
     world_->paused = wasPaused;
@@ -472,7 +479,8 @@ void Input::loadPreset(int n) {
     sceneName_ = s.name;
     gridCfg_ = toGridConfig(s.grid);
     refRadiusUnits_ = s.refRadiusUnits;
-    emitCommand(gs::CommandKind::LoadPreset, 0, 0.0, 0.0, 0.0, std::uint32_t(n));
+    emitCommand(gs::CommandKind::LoadPreset, 0, 0.0, 0.0, 0.0,
+                std::uint32_t(n) | (wasPaused ? 0x100u : 0u), tick);
     resetInteraction();
     if (cam_) cam_->frameScene(s.refRadiusUnits);
 }
@@ -513,6 +521,7 @@ bool Input::quickload() {
     const fs::path path = fs::path(quicksavePath());
     try {
         gs::Scene s = gs::loadScene(path.string());
+        const std::uint64_t tick = world_->tick;
         const bool wasPaused = world_->paused;
         gs::applySceneToWorld(*world_, s);
         world_->paused = wasPaused;
@@ -521,6 +530,8 @@ bool Input::quickload() {
         sceneName_ = s.name;
         gridCfg_ = toGridConfig(s.grid);
         refRadiusUnits_ = s.refRadiusUnits;
+        emitCommand(gs::CommandKind::LoadScene, 0, 0.0, 0.0, 0.0,
+                    wasPaused ? 1u : 0u, tick, gs::sceneToString(s));
         resetInteraction();
         if (cam_) cam_->frameScene(s.refRadiusUnits);
         GS_LOG_INFO("quickload succeeded from '" << path.string() << "'");
@@ -535,6 +546,7 @@ bool Input::quickload() {
 
 void Input::resetToSnapshot() {
     if (!world_ || snapshot_.bodies.empty()) return;
+    const std::uint64_t tick = world_->tick;
     const bool wasPaused = world_->paused;
     gs::applySceneToWorld(*world_, snapshot_);
     world_->paused = wasPaused;
@@ -542,6 +554,8 @@ void Input::resetToSnapshot() {
     sceneName_ = snapshot_.name;
     gridCfg_ = toGridConfig(snapshot_.grid);
     refRadiusUnits_ = snapshot_.refRadiusUnits;
+    emitCommand(gs::CommandKind::ResetSnapshot, 0, 0.0, 0.0, 0.0,
+                wasPaused ? 1u : 0u, tick, gs::sceneToString(snapshot_));
     resetInteraction();
     if (cam_) cam_->frameScene(snapshot_.refRadiusUnits);
 }

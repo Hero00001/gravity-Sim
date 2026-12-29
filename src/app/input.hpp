@@ -123,7 +123,8 @@ private:
     void dropGhostBodies();
     void emitCommand(gs::CommandKind kind, std::uint64_t bodyId = 0,
                      double p1 = 0.0, double p2 = 0.0, double p3 = 0.0,
-                     std::uint32_t flags = 0) const;
+                     std::uint32_t flags = 0, std::uint64_t tickOverride = 0,
+                     std::string sceneSnapshot = {}) const;
 
     std::function<void(const gs::ReplayCommand&)> commandSink_;
     static gs::render::GridConfig toGridConfig(const gs::SceneGrid& g);

@@ -24,7 +24,10 @@ enum class CommandKind : std::uint32_t {
     SingleStep,
     LoadPreset,
     LoadExperiment,
-    RemoveBody
+    RemoveBody,
+    SetPosition,
+    LoadScene,
+    ResetSnapshot
 };
 
 struct ReplayCommand {
@@ -35,12 +38,14 @@ struct ReplayCommand {
     double p2 = 0.0;
     double p3 = 0.0;
     std::uint32_t flags = 0;
+    std::string sceneSnapshot;   // populated for LoadScene / ResetSnapshot
 };
 
 struct ReplayCheckpoint {
     std::uint64_t tick = 0;
     double simTime = 0.0;
     std::uint64_t nextId = 0;
+    std::vector<std::uint64_t> bodyIds;
     std::string sceneSnapshot;   // complete .gsim v2 scene text
 };
 
@@ -48,6 +53,28 @@ struct ReplayCheckpoint {
 // idMap translates recorded body ids onto ids assigned in the replay world.
 void applyReplayCommand(World& w, const ReplayCommand& cmd,
                         std::map<std::uint64_t, std::uint64_t>* idMap = nullptr);
+
+// Saves the fixed-step setting on entry and restores it on exit so recording
+// and replay never leave normal exploration capped at the replay tick budget.
+class ReplayModeGuard {
+public:
+    void enter(World& w) {
+        if (active_) return;
+        saved_ = w.fixedStepMode();
+        active_ = true;
+        w.setFixedStepMode(true);
+    }
+    void exit(World& w) {
+        if (!active_) return;
+        w.setFixedStepMode(saved_);
+        active_ = false;
+    }
+    bool active() const { return active_; }
+
+private:
+    bool saved_ = false;
+    bool active_ = false;
+};
 
 class ReplayRecorder {
 public:
@@ -58,7 +85,6 @@ public:
     bool isRecording() const { return recording_; }
     std::filesystem::path gsimPath() const { return gsimPath_; }
     std::filesystem::path greplayPath() const { return greplayPath_; }
-    std::size_t checkpointInterval() const { return checkpointEvery_; }
     void setCheckpointInterval(std::size_t ticks) { checkpointEvery_ = std::max<std::size_t>(1, ticks); }
     const std::vector<std::uint64_t>& checkpointTicks() const { return checkpointTicks_; }
 
@@ -92,9 +118,9 @@ public:
     bool atEnd() const;
 
     std::uint64_t endTick() const { return endTick_; }
+    std::uint64_t currentCheckpointTick() const { return currentCheckpointTick_; }
+    double currentCheckpointSimTime() const { return currentCheckpointSimTime_; }
     const std::vector<std::uint64_t>& checkpointTicks() const { return checkpointTicks_; }
-    const std::vector<ReplayCommand>& commands() const { return commands_; }
-    const std::map<std::string, double>& header() const { return header_; }
     void setExperimentSetup(std::function<Scene(int)> fn) { experimentSetup_ = std::move(fn); }
 
 private:
@@ -102,12 +128,14 @@ private:
     bool playing_ = true;
     double replayAccum_ = 0.0;
     std::uint64_t endTick_ = 0;
+    std::uint64_t currentCheckpointTick_ = 0;
+    double currentCheckpointSimTime_ = 0.0;
+    bool haveFinalTick_ = false;
     std::size_t nextCommandIdx_ = 0;
     std::string initialScene_;
     std::vector<ReplayCommand> commands_;
     std::vector<std::uint64_t> checkpointTicks_;
     std::map<std::uint64_t, ReplayCheckpoint> checkpoints_;
-    std::map<std::string, double> header_;
     std::map<std::uint64_t, std::uint64_t> idMap_;
     std::function<Scene(int)> experimentSetup_;
 

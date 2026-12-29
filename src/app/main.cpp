@@ -32,9 +32,9 @@ struct App {
     gs::ExperimentRunner experiments{world, diag};
     gs::ReplayRecorder recorder;
     gs::ReplayPlayer player{world};
+    gs::ReplayModeGuard recordGuard;
+    gs::ReplayModeGuard replayGuard;
     bool replayActive = false;
-    bool replayWasActive = false;
-    bool fixedBeforeReplay = false;
     fs::path replayBase = gs::core::Paths::dataDir() / "replay_run";
 };
 App* g_app = nullptr;
@@ -173,12 +173,21 @@ int main() {
             app.world.stepOnce();
         }
     };
+    auto exitReplay = [&]() {
+        if (!app.replayActive) return;
+        app.replayActive = false;
+        app.replayGuard.exit(app.world);
+    };
+    auto stopRecording = [&]() {
+        app.recorder.stop();
+        app.recordGuard.exit(app.world);
+        GS_LOG_INFO("recording stopped");
+    };
     auto loadExperiment = [&](gs::ExperimentId id) {
         if (app.recorder.isRecording())
             app.recorder.onCommand({app.world.tick, gs::CommandKind::LoadExperiment,
                                     0, 0.0, 0.0, 0.0, std::uint32_t(id)});
-        app.replayActive = false;
-        app.replayWasActive = false;
+        exitReplay();
         app.world.setFixedStepMode(false);
         app.experiments.load(gs::makeExperiment(id));
         app.input.adoptScene(app.experiments.definition().title, app.experiments.refRadiusUnits());
@@ -196,9 +205,10 @@ int main() {
         return true;
     };
     auto startRecording = [&]() {
-        if (app.replayActive) return false;
+        exitReplay();
+        if (app.recorder.isRecording()) return false;
         try {
-            app.world.setFixedStepMode(true);
+            app.recordGuard.enter(app.world);
             const gs::Scene initial = gs::snapshotFromWorld(
                 app.world, app.input.sceneName(), app.input.sceneGrid(),
                 app.input.refRadiusUnits());
@@ -206,36 +216,42 @@ int main() {
             GS_LOG_INFO("recording started at " << app.replayBase.string());
             return true;
         } catch (const std::exception& e) {
+            app.recordGuard.exit(app.world);
             GS_LOG_ERROR("recording failed: " << e.what());
             return false;
         }
     };
-    auto stopRecording = [&]() {
-        app.recorder.stop();
-        GS_LOG_INFO("recording stopped");
-    };
     auto startReplay = [&]() {
         try {
-            app.recorder.stop();
+            if (app.recorder.isRecording()) stopRecording();
+            exitReplay();
             app.player.setExperimentSetup([](int id) {
                 return gs::makeExperiment(static_cast<gs::ExperimentId>(id)).makeSetup();
             });
-            app.fixedBeforeReplay = app.world.fixedStepMode();
-            app.replayWasActive = true;
+            app.replayGuard.enter(app.world);
             app.player.load(app.replayBase);
             app.replayActive = true;
             ++epoch;
             GS_LOG_INFO("replay loaded from " << app.replayBase.string());
             return true;
         } catch (const std::exception& e) {
+            app.replayGuard.exit(app.world);
             GS_LOG_ERROR("replay load failed: " << e.what());
             return false;
         }
     };
     auto replayJump = [&](std::uint64_t tick) {
         if (!app.replayActive) return false;
+        const auto prior = app.diag.history;
         app.player.jumpToCheckpoint(tick);
+        app.diag.begin(app.world, app.input.selectedId(), diagCfg);
+        app.diag.history = prior;
+        app.diag.rebaseHistory(app.world, app.input.selectedId(),
+                               app.player.currentCheckpointSimTime());
         ++epoch;
+        lastInputEpoch = app.input.sceneEpoch();
+        lastAppEpoch = epoch;
+        lastSimTime = app.world.simTime;
         return true;
     };
     auto applyAuditOptions = [&](double frac, double floor, double dt) {
@@ -264,18 +280,14 @@ int main() {
 
         if (app.replayActive) {
             if (app.player.isPlaying() && !app.player.atEnd())
-                app.player.advanceFixed(fd);
+                app.player.advanceFixed(fd * app.world.timeScale);
             if (app.player.atEnd()) app.player.pause();
         } else {
             app.world.advance(fd);
             if (app.recorder.isRecording()) app.recorder.onTick(app.world);
         }
 
-        if (app.input.sceneEpoch() != lastInputEpoch && app.replayWasActive &&
-            !app.replayActive && !app.recorder.isRecording()) {
-            app.world.setFixedStepMode(app.fixedBeforeReplay);
-            app.replayWasActive = false;
-        }
+        if (!app.replayActive) exitReplay();
         if (app.input.sceneEpoch() != lastInputEpoch || app.world.simTime < lastSimTime ||
             epoch != lastAppEpoch) {
             app.diag.begin(app.world, app.input.selectedId(), diagCfg);

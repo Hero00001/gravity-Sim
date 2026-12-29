@@ -68,6 +68,8 @@ static void test_kepler_fit() {
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(text.find("# experiment ") != std::string::npos);
     CHECK(text.find("# analytic_relation ") != std::string::npos);
+    CHECK(text.find("# solver direct\n") != std::string::npos);
+    CHECK(text.find("# theta 0.5\n") != std::string::npos);
     CHECK(text.find("# column_names ") != std::string::npos);
     int dataRows = 0;
     std::istringstream lines(text);

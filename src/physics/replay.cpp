@@ -73,6 +73,12 @@ void ReplayRecorder::onCommand(const ReplayCommand& cmd) {
     sidecar_ << "command " << cmd.tick << ' ' << std::uint32_t(cmd.kind) << ' '
              << cmd.bodyId << ' ' << cmd.p1 << ' ' << cmd.p2 << ' ' << cmd.p3 << ' '
              << cmd.flags << '\n';
+    if (!cmd.sceneSnapshot.empty()) {
+        sidecar_ << "scenecopy " << cmd.tick << ' ' << std::uint32_t(cmd.kind) << '\n';
+        sidecar_ << cmd.sceneSnapshot;
+        if (cmd.sceneSnapshot.back() != '\n') sidecar_ << '\n';
+        sidecar_ << "endscenecopy\n";
+    }
 }
 
 void ReplayRecorder::writeCheckpoint(const World& w) {
@@ -82,7 +88,9 @@ void ReplayRecorder::writeCheckpoint(const World& w) {
     const std::string body = sceneToString(snap);
     sidecar_ << body;
     if (!body.empty() && body.back() != '\n') sidecar_ << '\n';
-    sidecar_ << "endcheckpoint\n";
+    sidecar_ << "ids";
+    for (const auto& b : w.bodies) sidecar_ << ' ' << b.id;
+    sidecar_ << "\nendcheckpoint\n";
     checkpointTicks_.push_back(w.tick);
     lastCheckpointTick_ = w.tick;
 }
@@ -140,6 +148,10 @@ void applyReplayCommand(World& w, const ReplayCommand& cmd,
             for (auto& b : w.bodies)
                 if (b.id == mapId(cmd.bodyId)) { b.velocity = {cmd.p1, cmd.p2, cmd.p3}; break; }
             break;
+        case CommandKind::SetPosition:
+            for (auto& b : w.bodies)
+                if (b.id == mapId(cmd.bodyId)) { b.position = {cmd.p1, cmd.p2, cmd.p3}; break; }
+            break;
         case CommandKind::SnapCircular:
         case CommandKind::SnapEscape: {
             OrbitalAnalyzer analyzer;
@@ -157,9 +169,20 @@ void applyReplayCommand(World& w, const ReplayCommand& cmd,
         case CommandKind::SingleStep:
             w.step(World::SIM_DT);
             break;
+        case CommandKind::LoadScene:
+        case CommandKind::ResetSnapshot:
+            if (!cmd.sceneSnapshot.empty()) {
+                applySceneToWorld(w, sceneFromString(cmd.sceneSnapshot));
+                w.setFixedStepMode(true);
+                w.paused = (cmd.flags & 1u) != 0;
+                w.tick = cmd.tick;
+                if (idMap) idMap->clear();
+            }
+            break;
         case CommandKind::LoadPreset:
-            applySceneToWorld(w, preset(int(cmd.flags)));
+            applySceneToWorld(w, preset(int(cmd.flags & 0xffu)));
             w.setFixedStepMode(true);
+            w.paused = (cmd.flags & 0x100u) != 0;
             w.tick = cmd.tick;
             if (idMap) idMap->clear();
             break;
@@ -188,7 +211,8 @@ void ReplayPlayer::applyDueCommands(World& w) {
         progress = false;
         while (nextCommandIdx_ < commands_.size() && commands_[nextCommandIdx_].tick < w.tick)
             ++nextCommandIdx_;
-        if (nextCommandIdx_ < commands_.size() && commands_[nextCommandIdx_].tick == w.tick) {
+        if (nextCommandIdx_ < commands_.size() && commands_[nextCommandIdx_].tick <= endTick_ &&
+            commands_[nextCommandIdx_].tick == w.tick) {
             const ReplayCommand cmd = commands_[nextCommandIdx_++];
             applyCommand(w, cmd);
             progress = true;
@@ -212,21 +236,23 @@ int ReplayPlayer::advanceFixed(double frameDeltaSeconds) {
     const double wanted = std::min<double>(owed / World::SIM_DT + 1e-9,
                                            double(world_->config.maxStepsPerFrame));
     const int steps = int(wanted);
+    const std::uint64_t remaining = (world_->tick < endTick_) ? (endTick_ - world_->tick) : 0;
+    const int limit = int(std::min<std::uint64_t>(remaining, std::uint64_t(steps)));
     int executed = 0;
-    for (int i = 0; i < steps && !atEnd(); ++i) {
+    for (int i = 0; i < limit && !atEnd(); ++i) {
         applyDueCommands(*world_);
         if (playing_ && !world_->paused) {
             step();
             ++executed;
         }
     }
-    replayAccum_ = std::min(std::max(0.0, owed - double(steps) * World::SIM_DT), maxDebt);
+    replayAccum_ = std::min(std::max(0.0, owed - double(executed) * World::SIM_DT), maxDebt);
     return executed;
 }
 
 bool ReplayPlayer::atEnd() const {
     if (!world_) return true;
-    return world_->tick >= endTick_ && nextCommandIdx_ >= commands_.size();
+    return world_->tick >= endTick_;
 }
 
 std::uint64_t ReplayPlayer::jumpToCheckpoint(std::uint64_t tick) {
@@ -234,26 +260,41 @@ std::uint64_t ReplayPlayer::jumpToCheckpoint(std::uint64_t tick) {
     auto it = checkpoints_.upper_bound(tick);
     if (it == checkpoints_.begin()) {
         applySceneToWorld(*world_, sceneFromString(initialScene_));
+        const auto first = checkpoints_.find(0);
+        if (first != checkpoints_.end() && first->second.bodyIds.size() == world_->bodies.size())
+            for (std::size_t i = 0; i < world_->bodies.size(); ++i)
+                world_->bodies[i].id = first->second.bodyIds[i];
         world_->setFixedStepMode(true);
         world_->paused = false;
         replayAccum_ = 0.0;
         idMap_.clear();
         nextCommandIdx_ = 0;
+        currentCheckpointTick_ = 0;
+        currentCheckpointSimTime_ = 0.0;
         return 0;
     }
     --it;
     const ReplayCheckpoint& cp = it->second;
     applySceneToWorld(*world_, sceneFromString(cp.sceneSnapshot));
+    if (cp.bodyIds.size() == world_->bodies.size()) {
+        for (std::size_t i = 0; i < world_->bodies.size(); ++i) {
+            world_->bodies[i].id = cp.bodyIds[i];
+            idMap_[cp.bodyIds[i]] = cp.bodyIds[i];
+        }
+    } else {
+        idMap_.clear();
+    }
     world_->setFixedStepMode(true);
     world_->tick = cp.tick;
     world_->simTime = cp.simTime;
     world_->nextId = cp.nextId;
     world_->paused = false;
     replayAccum_ = 0.0;
-    idMap_.clear();
     nextCommandIdx_ = 0;
     while (nextCommandIdx_ < commands_.size() && commands_[nextCommandIdx_].tick < cp.tick)
         ++nextCommandIdx_;
+    currentCheckpointTick_ = cp.tick;
+    currentCheckpointSimTime_ = cp.simTime;
     return cp.tick;
 }
 
@@ -278,11 +319,13 @@ void ReplayPlayer::load(const fs::path& basePath) {
     commands_.clear();
     checkpoints_.clear();
     checkpointTicks_.clear();
-    header_.clear();
     idMap_.clear();
     replayAccum_ = 0.0;
     nextCommandIdx_ = 0;
     endTick_ = 0;
+    currentCheckpointTick_ = 0;
+    currentCheckpointSimTime_ = 0.0;
+    haveFinalTick_ = false;
     playing_ = true;
 
     std::string line;
@@ -317,13 +360,50 @@ void ReplayPlayer::load(const fs::path& basePath) {
                 fail("bad command line");
             std::string extra;
             if (ss >> extra) fail("unexpected token on command line: " + extra);
-            if (kind > std::uint32_t(CommandKind::RemoveBody))
+            if (kind > std::uint32_t(CommandKind::ResetSnapshot))
                 fail("unknown command kind: " + std::to_string(kind));
             requireFinite(cmd.p1, lineNo, "command p1");
             requireFinite(cmd.p2, lineNo, "command p2");
             requireFinite(cmd.p3, lineNo, "command p3");
             cmd.kind = static_cast<CommandKind>(kind);
             commands_.push_back(cmd);
+        } else if (tok == "scenecopy") {
+            std::uint64_t tick = 0;
+            std::uint32_t kind = 0;
+            std::string extra;
+            if (!(ss >> tick >> kind) || (ss >> extra)) fail("bad scenecopy header");
+            if (kind > std::uint32_t(CommandKind::ResetSnapshot))
+                fail("unknown scenecopy kind");
+            std::ostringstream block;
+            bool closed = false;
+            while (std::getline(in, line)) {
+                ++lineNo;
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line == "endscenecopy") { closed = true; break; }
+                std::istringstream inner(line);
+                std::string innerTok;
+                if (inner >> innerTok) {
+                    if (innerTok == "scenecopy" || innerTok == "checkpoint" ||
+                        innerTok == "command" || innerTok == "final_tick" || innerTok == "greplay")
+                        fail("unterminated scenecopy block");
+                }
+                block << line << '\n';
+            }
+            if (!closed) fail("unterminated scenecopy block");
+            try {
+                (void)sceneFromString(block.str());
+            } catch (const std::exception& e) {
+                fail(std::string("bad scenecopy scene: ") + e.what());
+            }
+            bool matched = false;
+            for (auto it = commands_.rbegin(); it != commands_.rend(); ++it) {
+                if (it->tick == tick && std::uint32_t(it->kind) == kind && it->sceneSnapshot.empty()) {
+                    it->sceneSnapshot = block.str();
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) fail("scenecopy without matching command");
         } else if (tok == "checkpoint") {
             ReplayCheckpoint cp;
             std::string extra;
@@ -331,6 +411,7 @@ void ReplayPlayer::load(const fs::path& basePath) {
                 fail("bad checkpoint header");
             requireFinite(cp.simTime, lineNo, "checkpoint simTime");
             std::ostringstream block;
+            bool haveIds = false;
             bool closed = false;
             while (std::getline(in, line)) {
                 ++lineNo;
@@ -340,27 +421,39 @@ void ReplayPlayer::load(const fs::path& basePath) {
                 std::string innerTok;
                 if (inner >> innerTok) {
                     if (innerTok == "checkpoint" || innerTok == "command" ||
-                        innerTok == "final_tick" || innerTok == "greplay")
+                        innerTok == "final_tick" || innerTok == "greplay" ||
+                        innerTok == "scenecopy")
                         fail("unterminated checkpoint block");
+                    if (innerTok == "ids") {
+                        if (haveIds) fail("duplicate ids line in checkpoint");
+                        haveIds = true;
+                        std::uint64_t id = 0;
+                        while (inner >> id) cp.bodyIds.push_back(id);
+                        continue;
+                    }
                 }
                 block << line << '\n';
             }
             if (!closed) fail("unterminated checkpoint block");
+            Scene cpScene;
             try {
-                (void)sceneFromString(block.str());
+                cpScene = sceneFromString(block.str());
             } catch (const std::exception& e) {
                 fail(std::string("bad checkpoint scene: ") + e.what());
             }
+            if (haveIds && cp.bodyIds.size() != cpScene.bodies.size())
+                fail("checkpoint ids count does not match body count");
             cp.sceneSnapshot = block.str();
             if (checkpoints_.count(cp.tick)) fail("duplicate checkpoint tick");
             checkpoints_[cp.tick] = cp;
             checkpointTicks_.push_back(cp.tick);
-            endTick_ = std::max(endTick_, cp.tick);
+            if (!haveFinalTick_) endTick_ = std::max(endTick_, cp.tick);
         } else if (tok == "final_tick") {
             std::uint64_t t = 0;
             std::string extra;
             if (!(ss >> t) || (ss >> extra)) fail("bad final_tick line");
-            endTick_ = std::max(endTick_, t);
+            endTick_ = t;
+            haveFinalTick_ = true;
         } else if (tok == "gsim" || tok == "solver") {
             std::string value;
             if (!(ss >> value)) fail("missing value on " + tok + " line");
@@ -372,14 +465,16 @@ void ReplayPlayer::load(const fs::path& basePath) {
             if (!(ss >> value)) fail("bad value on " + tok + " line");
             std::string extra;
             if (ss >> extra) fail("unexpected token on " + tok + " line");
-            header_[tok] = requireFinite(value, lineNo, tok.c_str());
+            (void)requireFinite(value, lineNo, tok.c_str());
         } else {
             fail("unknown greplay token: " + tok);
         }
     }
     if (!haveHeader) throw std::runtime_error("missing greplay header at line " + std::to_string(lineNo));
 
-    for (const auto& cmd : commands_) endTick_ = std::max(endTick_, cmd.tick);
+    if (!haveFinalTick_) {
+        for (const auto& cmd : commands_) endTick_ = std::max(endTick_, cmd.tick);
+    }
     std::stable_sort(commands_.begin(), commands_.end(),
                      [](const ReplayCommand& a, const ReplayCommand& b) { return a.tick < b.tick; });
 
