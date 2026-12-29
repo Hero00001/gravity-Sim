@@ -578,10 +578,13 @@ void SadimUi::drawKeyReference(UiContext& ctx) {
         keyRow("Left-click body", "select; drag to grab and fling");
         keyRow("Left-click space", "drop a new body; scroll pushes/pulls");
         keyRow("C / E", "circular / escape velocity snap");
-        keyRow("F follow   Delete remove", "H hide/show panels");
-        keyRow("1-4 presets", "F5/F9/F10 quicksave/quickload/reset");
-        keyRow("P pause   . step", "= / - time scale   0 real time");
-        keyRow("[ / ] trail length   Q", "quit");
+        keyRow("F / Delete", "follow or remove the selected body");
+        keyRow("H", "hide / show panels");
+        keyRow("1-4", "load preset");
+        keyRow("F5 / F9 / F10", "quicksave / quickload / reset");
+        keyRow("P / .", "pause / single-step");
+        keyRow("= / - / 0", "time scale up / down / real time");
+        keyRow("[ / ] / Q", "trail length / quit");
     }
     ImGui::End();
     (void)ctx;

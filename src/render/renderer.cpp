@@ -110,6 +110,7 @@ out vec4 FragColor;
 uniform vec4 uColor;
 uniform float uStrength;
 void main() {
+    QA_FORCED_T05_SHADER_ERROR
     float r = length(vUV);
     if (r >= 1.0) discard;
     float a = pow(1.0 - r, 2.5);
