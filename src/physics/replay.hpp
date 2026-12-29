@@ -123,7 +123,8 @@ public:
     double currentCheckpointSimTime() const { return currentCheckpointSimTime_; }
     const std::vector<std::uint64_t>& checkpointTicks() const { return checkpointTicks_; }
     void setExperimentSetup(std::function<Scene(int)> fn) { experimentSetup_ = std::move(fn); }
-    void setSpeed(double factor) { speed_ = std::min(8.0, std::max(0.1, factor)); }
+    // 4x is the ceiling the 32-tick frame budget can sustain at 60 fps.
+    void setSpeed(double factor) { speed_ = std::min(4.0, std::max(0.1, factor)); }
     double speed() const { return speed_; }
 
 private:
