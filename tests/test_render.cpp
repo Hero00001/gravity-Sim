@@ -154,8 +154,8 @@ static void test_projected_radius_math() {
     const double sunFullView = projectedRadiusPixels(1.0e6, 589.0, 1080.0, 45.0);
     CHECK_NEAR(sunFullView, 0.768, 0.002);
     CHECK(sunFullView < kDotThresholdPx);
-    // A 2000-unit disc at the same distance is already past the threshold.
-    CHECK(projectedRadiusPixels(1.0e6, 2000.0, 1080.0, 45.0) >= kDotThresholdPx);
+    // A 3000-unit disc at the same distance is already past the threshold.
+    CHECK(projectedRadiusPixels(1.0e6, 3000.0, 1080.0, 45.0) >= kDotThresholdPx);
     // Halving the view distance doubles the projected radius (pure perspective).
     CHECK_NEAR(projectedRadiusPixels(5.0e5, 589.0, 1080.0, 45.0), 2.0 * sunFullView, 1e-9);
     // Linear in display radius and in viewport height.

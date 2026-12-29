@@ -58,7 +58,7 @@ public:
     // Sun and Mercury the same size, and a branch at the floor would have let a
     // heavier body display smaller — a jump from (1+span)·floor back down to r).
     static constexpr double kAbsoluteVisualFloorMeters = 3.0e6;  // 0.3 world-units minimum
-    static constexpr double kVisualFloorPairFraction = 0.03;     // floor = this × min body gap
+    static constexpr double kVisualFloorPairFraction = 0.08;     // floor = this × min body gap
     double minVisualRadiusMeters = kAbsoluteVisualFloorMeters;
     static constexpr double kVisualSpan = 3.0;   // max extra size above the floor
     static constexpr double kVisualPow  = 0.25;  // compression strength
@@ -69,6 +69,7 @@ public:
     }
 
     std::uint64_t spawn(const Body& b);
+    double contentFramingRadiusUnits(double refRadiusUnits) const;
     bool removeById(std::uint64_t id);
     void reset();                                 // clear bodies + reset sim clock/accumulators
     void step(double dt);                       // one leapfrog KDK step via integrator_

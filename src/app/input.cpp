@@ -79,14 +79,18 @@ void Input::emitCommand(gs::CommandKind kind, std::uint64_t bodyId,
     commandSink_(cmd);
 }
 
-void Input::adoptScene(const std::string& name, double refRadiusUnits) {
+void Input::adoptScene(const std::string& name, double refRadiusUnits,
+                       double framingRadiusUnits) {
     resetInteraction();
     sceneName_ = name;
     refRadiusUnits_ = refRadiusUnits;
     gridCfg_.mode = gs::render::GridMode::Flat;
     if (world_) snapshot_ = gs::snapshotFromWorld(*world_, name, toSceneGrid(gridCfg_), refRadiusUnits);
     ++sceneEpoch_;
-    if (cam_) cam_->frameScene(refRadiusUnits);
+    if (cam_) cam_->frameScene(framingRadiusUnits > 0.0
+                                   ? framingRadiusUnits
+                                   : (world_ ? world_->contentFramingRadiusUnits(refRadiusUnits)
+                                             : refRadiusUnits));
 }
 
 void Input::update(IGlfwBackend& backend, InputContext& ctx) {
@@ -483,7 +487,7 @@ void Input::loadPreset(int n) {
     emitCommand(gs::CommandKind::LoadPreset, 0, 0.0, 0.0, 0.0,
                 std::uint32_t(n) | (wasPaused ? 0x100u : 0u), tick);
     resetInteraction();
-    if (cam_) cam_->frameScene(s.refRadiusUnits);
+    if (cam_) cam_->frameScene(world_->contentFramingRadiusUnits(s.refRadiusUnits));
 }
 
 bool Input::quicksave() {
@@ -535,7 +539,7 @@ bool Input::quickload() {
         emitCommand(gs::CommandKind::LoadScene, 0, 0.0, 0.0, 0.0,
                     wasPaused ? 1u : 0u, tick, gs::sceneToString(s));
         resetInteraction();
-        if (cam_) cam_->frameScene(s.refRadiusUnits);
+        if (cam_) cam_->frameScene(world_->contentFramingRadiusUnits(s.refRadiusUnits));
         GS_LOG_INFO("quickload succeeded from '" << path.string() << "'");
         lastSaveOk_ = true;
         return true;
@@ -560,7 +564,7 @@ void Input::resetToSnapshot() {
     emitCommand(gs::CommandKind::ResetSnapshot, 0, 0.0, 0.0, 0.0,
                 wasPaused ? 1u : 0u, tick, gs::sceneToString(snapshot_));
     resetInteraction();
-    if (cam_) cam_->frameScene(snapshot_.refRadiusUnits);
+    if (cam_) cam_->frameScene(world_->contentFramingRadiusUnits(snapshot_.refRadiusUnits));
 }
 
 } // namespace gs::app

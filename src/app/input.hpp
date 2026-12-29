@@ -66,7 +66,8 @@ public:
     bool lastSaveOk() const { return lastSaveOk_; }
     void resetToSnapshot();                             // F10
     void setGridMode(gs::render::GridMode m) { gridCfg_.mode = m; }
-    void adoptScene(const std::string& name, double refRadiusUnits);
+    void adoptScene(const std::string& name, double refRadiusUnits,
+                    double framingRadiusUnits = 0.0);   // 0 = frame the reference radius
     void setCommandSink(std::function<void(const gs::ReplayCommand&)> sink) {
         commandSink_ = std::move(sink);
     }

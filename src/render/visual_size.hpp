@@ -41,13 +41,17 @@ inline double worldUnitsForPixelRadius(double pixelRadius, double cameraDistance
 }
 
 // A body whose projected radius falls below this renders as a GL point rather than
-// a sphere mesh. Above it, the real sphere takes over.
-inline constexpr double kDotThresholdPx = 2.0;
-// GL point size used on the dot path: a small, round, body-coloured disc.
-inline constexpr double kDotPointPx = 3.0;
+// a sphere mesh. Above it, the real sphere takes over. The threshold is generous on
+// purpose: at solar-system zoom every real planet is sub-pixel, and a small marker
+// drawn at the body's exact position reads better than an invisible speck.
+inline constexpr double kDotThresholdPx = 3.0;
+// GL point size used on the dot path: a round, body-coloured marker at the body's
+// exact projected position. Markers never inflate with mass the way the old visual
+// floor did, so they cannot cover a neighbouring body's position at honest scales.
+inline constexpr double kDotPointPx = 6.0;
 // Smallest on-screen halo for a self-luminous body, so a distant star reads as a
 // bright dot with a tight halo instead of either nothing or a giant blob.
-inline constexpr double kMinGlowHaloPx = 4.0;
+inline constexpr double kMinGlowHaloPx = 8.0;
 // Smallest selection / hover ring radius on screen.
 inline constexpr double kMinRingPx = 6.0;
 

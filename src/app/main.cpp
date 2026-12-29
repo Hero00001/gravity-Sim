@@ -188,7 +188,8 @@ int main() {
         exitReplay();
         app.world.setFixedStepMode(false);
         app.experiments.load(gs::makeExperiment(id));
-        app.input.adoptScene(app.experiments.definition().title, app.experiments.refRadiusUnits());
+        app.input.adoptScene(app.experiments.definition().title, app.experiments.refRadiusUnits(),
+                             app.world.contentFramingRadiusUnits(app.experiments.refRadiusUnits()));
         ++epoch;
         GS_LOG_INFO("experiment loaded: " << app.experiments.definition().title);
     };

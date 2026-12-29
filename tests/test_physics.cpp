@@ -797,10 +797,10 @@ static void test_display_never_covers_another_body() {
                World::kVisualFloorPairFraction * 5.79e10, 1.0e6);
     const gs::Body& sun = w.bodies[0];
     const gs::Body& mercury = w.bodies[1];
-    // Mercury's orbit (5.79e10 m) must dwarf both displayed discs (the Sun's
-    // compressive boost puts it at roughly a tenth of the gap, never near half).
-    CHECK(w.displayRadius(mercury) < 0.2 * glm::length(mercury.position - sun.position));
-    CHECK(w.displayRadius(sun) < 0.2 * glm::length(mercury.position - sun.position));
+    // Mercury's orbit (5.79e10 m) must dwarf both displayed discs: the Sun's lands
+    // near a quarter of the gap, comfortably under the half-gap ceiling above.
+    CHECK(w.displayRadius(mercury) < 0.3 * glm::length(mercury.position - sun.position));
+    CHECK(w.displayRadius(sun) < 0.3 * glm::length(mercury.position - sun.position));
 }
 
 static void test_display_monotonic_in_physical_radius() {

@@ -29,6 +29,35 @@ void LeapfrogKDK::step(World& world, double dt) {
     world.stepCore(dt);
 }
 
+// Radius (world-units) the camera should frame by default: the distance that encloses
+// most of the scene's real content, so bodies are visible without zooming in first.
+// Uses the median body distance from the dominant mass rather than the scene's full
+// reference radius (which for a solar system is set by the outermost planet and leaves
+// the inner system a handful of pixels wide). Falls back to the reference radius when
+// the scene is degenerate or the median estimate exceeds it.
+double World::contentFramingRadiusUnits(double refRadiusUnits) const {
+    if (bodies.size() < 2 || refRadiusUnits <= 0.0) return refRadiusUnits;
+    std::size_t dominant = 0;
+    for (std::size_t i = 1; i < bodies.size(); ++i)
+        if (bodies[i].mass > bodies[dominant].mass) dominant = i;
+    std::vector<double> dist;
+    dist.reserve(bodies.size());
+    double minOrbit = 0.0;
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        if (i == dominant || bodies[i].ghost) continue;
+        const double d = glm::length(bodies[i].position - bodies[dominant].position) / UNIT;
+        if (d <= 0.0) continue;
+        dist.push_back(d);
+        if (minOrbit <= 0.0 || d < minOrbit) minOrbit = d;
+    }
+    if (dist.empty()) return refRadiusUnits;
+    std::sort(dist.begin(), dist.end());
+    const double median = dist[dist.size() / 2];
+    double framing = median * 1.0;
+    if (minOrbit > 0.0) framing = std::max(framing, minOrbit * 2.5);
+    return std::clamp(framing, refRadiusUnits * 0.02, refRadiusUnits);
+}
+
 std::uint64_t World::spawn(const Body& b) {
     Body copy = b;
     copy.id = nextId++;
