@@ -81,7 +81,13 @@ const char* kStarFS = R"glsl(
 #version 330 core
 in float vBright;
 out vec4 FragColor;
-void main() { FragColor = vec4(vec3(0.78, 0.84, 1.0), 0.20 + 0.70 * vBright); })glsl";
+void main() {
+    // Dim stars sit cool blue-white; the few bright ones warm up toward white.
+    vec3 cool = vec3(0.66, 0.78, 1.00);
+    vec3 warm = vec3(1.00, 0.94, 0.84);
+    vec3 col = mix(cool, warm, smoothstep(0.25, 0.95, vBright));
+    FragColor = vec4(col, 0.18 + 0.72 * vBright);
+})glsl";
 
 // Camera-facing additive halo for self-luminous bodies (stars).
 const char* kGlowVS = R"glsl(
@@ -108,6 +114,29 @@ void main() {
     if (r >= 1.0) discard;
     float a = pow(1.0 - r, 2.5);
     FragColor = vec4(uColor.rgb, a * uStrength);
+})glsl";
+
+// Radial vignette over the finished 3D image. A full-screen quad in clip space,
+// darkening the corners toward the deep indigo-charcoal backdrop so the eye stays
+// on the middle of the scene. Drawn before any UI panels so they are never dimmed.
+const char* kVignetteVS = R"glsl(
+#version 330 core
+layout(location=0) in vec2 aXY;
+out vec2 vUV;
+void main() {
+    vUV = aXY;
+    gl_Position = vec4(aXY, 0.0, 1.0);
+})glsl";
+
+const char* kVignetteFS = R"glsl(
+#version 330 core
+in vec2 vUV;
+out vec4 FragColor;
+uniform float uStrength;
+void main() {
+    float r = length(vUV);
+    float v = smoothstep(0.45, 1.30, r);
+    FragColor = vec4(0.020, 0.026, 0.048, v * uStrength);
 })glsl";
 
 unsigned compile(unsigned type, const char* src) {
@@ -172,6 +201,34 @@ glm::vec4 filmGradeColor(const glm::vec4& c, bool selfLuminous) {
     return glm::vec4(glm::vec3(0.03f) + mixed * 0.95f, c.a);
 }
 
+// Splits the displaced grid into its two ink tiers. Line order matches buildGridBase():
+// all lines running along X first, then all lines along Z, each line holding `divisions`
+// segments (two vertices per segment). Keeping this split in the upload path leaves the
+// grid geometry and its tests untouched.
+void splitGridTiers(const std::vector<float>& displaced, const GridConfig& cfg,
+                    std::vector<float>& minor, std::vector<float>& major) {
+    minor.clear();
+    major.clear();
+    if (cfg.divisions < 1) return;
+    const std::size_t lineFloats = std::size_t(cfg.divisions) * 6;   // segments * two vertices
+    const std::size_t linesPerAxis = std::size_t(cfg.divisions) + 1;
+    const std::size_t totalLines = linesPerAxis * 2;
+    if (displaced.size() < totalLines * lineFloats) return;          // never read past the buffer
+    for (std::size_t line = 0; line < totalLines; ++line) {
+        const std::size_t axisIndex = line % linesPerAxis;
+        // Every fourth line plus the centre axes carry the brighter ink. Even division
+        // counts have one centre line; odd counts straddle it with two.
+        const std::size_t mid = std::size_t(cfg.divisions) / 2;
+        const bool centreAxis = (cfg.divisions % 2 == 0)
+                                    ? (axisIndex == mid)
+                                    : (axisIndex == mid || axisIndex == mid + 1);
+        const bool isMajor = (axisIndex % 4 == 0) || centreAxis;
+        const float* src = displaced.data() + line * lineFloats;
+        std::vector<float>& dst = isMajor ? major : minor;
+        dst.insert(dst.end(), src, src + lineFloats);
+    }
+}
+
 } // namespace
 
 bool Renderer::init() {
@@ -179,11 +236,13 @@ bool Renderer::init() {
     progTrail_ = link(kTrailVS, kTrailFS);
     progStar_ = link(kStarVS, kStarFS);
     progGlow_ = link(kGlowVS, kGlowFS);
-    if (!progBody_ || !progTrail_ || !progStar_ || !progGlow_) {
+    progVignette_ = link(kVignetteVS, kVignetteFS);
+    if (!progBody_ || !progTrail_ || !progStar_ || !progGlow_ || !progVignette_) {
         if (progBody_) glDeleteProgram(progBody_);
         if (progTrail_) glDeleteProgram(progTrail_);
         if (progStar_) glDeleteProgram(progStar_);
         if (progGlow_) glDeleteProgram(progGlow_);
+        if (progVignette_) glDeleteProgram(progVignette_);
         return false;
     }
 
@@ -210,6 +269,7 @@ bool Renderer::init() {
     uGlow_.scale       = glGetUniformLocation(progGlow_, "uScale");
     uGlow_.color       = glGetUniformLocation(progGlow_, "uColor");
     uGlow_.strength    = glGetUniformLocation(progGlow_, "uStrength");
+    uVignette_.strength = glGetUniformLocation(progVignette_, "uStrength");
 
     // --- grid line buffer ---
     glGenVertexArrays(1, &gridVao_);
@@ -297,6 +357,7 @@ void Renderer::shutdown() {
     glDeleteProgram(progTrail_);
     glDeleteProgram(progStar_);
     glDeleteProgram(progGlow_);
+    glDeleteProgram(progVignette_);
 }
 
 void Renderer::draw(const gs::World& world, const Camera& cam, int fbw, int fbh,
@@ -324,6 +385,9 @@ void Renderer::draw(const gs::World& world, const Camera& cam, int fbw, int fbh,
         drawRing(world, cam, aspect, hoverId, glm::vec4(0.55f, 0.60f, 0.70f, 0.45f), 1.35f, false);
     // Violet reserved for annotation, dashed so selection never relies on colour alone.
     drawRing(world, cam, aspect, selectedId, glm::vec4(0.725f, 0.651f, 1.0f, 0.95f), 1.6f, true);
+
+    // Vignette last, still inside the 3D pass so UI panels drawn afterwards stay untouched.
+    drawVignette();
 }
 
 void Renderer::drawStarfield(const Camera& cam, float aspect) {
@@ -438,20 +502,32 @@ void Renderer::drawGrid(const GridConfig& grid, const gs::World& world, const Ca
         gridBaseValid_ = true;
     }
     const auto displaced = displaceGrid(gridBase_, grid, world.bodies);
+    splitGridTiers(displaced, grid, gridMinor_, gridMajor_);
 
     glUseProgram(progBody_);
     glUniform1i(uBody_.isGrid, 1);
     glUniform1i(uBody_.glow, 0);
-    glUniform4f(uBody_.objectColor, 0.36f, 0.45f, 0.62f, 0.22f);   // restrained blueprint ink
     setMats(uBody_.model, uBody_.view, uBody_.proj, cam, aspect, glm::mat4(1.0f));
 
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(-1.0f, -1.0f);                        // keeps grid under bodies (z-fighting)
     glBindVertexArray(gridVao_);
     glBindBuffer(GL_ARRAY_BUFFER, gridVbo_);
-    glBufferData(GL_ARRAY_BUFFER, displaced.size() * sizeof(float), displaced.data(),
-                 GL_DYNAMIC_DRAW);
-    glDrawArrays(GL_LINES, 0, GLsizei(displaced.size() / 3));
+
+    // Two ink tiers: minor lines recede, major lines and the centre axes read brighter.
+    // Both stay restrained so the grid never turns into neon.
+    if (!gridMinor_.empty()) {
+        glUniform4f(uBody_.objectColor, 0.28f, 0.36f, 0.52f, 0.16f);
+        glBufferData(GL_ARRAY_BUFFER, gridMinor_.size() * sizeof(float), gridMinor_.data(),
+                     GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_LINES, 0, GLsizei(gridMinor_.size() / 3));
+    }
+    if (!gridMajor_.empty()) {
+        glUniform4f(uBody_.objectColor, 0.42f, 0.53f, 0.72f, 0.34f);
+        glBufferData(GL_ARRAY_BUFFER, gridMajor_.size() * sizeof(float), gridMajor_.data(),
+                     GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_LINES, 0, GLsizei(gridMajor_.size() / 3));
+    }
     glBindVertexArray(0);
     glDisable(GL_POLYGON_OFFSET_FILL);
 }
@@ -542,6 +618,17 @@ void Renderer::drawConic(const Camera& cam, float aspect, const ConicOverlay& co
     glDrawArrays(GL_LINE_STRIP, 0, GLsizei(ring_.size() / 3));
     glLineWidth(prevWidth);
     glBindVertexArray(0);
+}
+
+void Renderer::drawVignette() {
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(progVignette_);
+    glUniform1f(uVignette_.strength, 0.55f);
+    // The glow quad already holds a unit clip-space quad (-1..1 in both axes).
+    glBindVertexArray(glowVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
 }
 
 } // namespace gs::render

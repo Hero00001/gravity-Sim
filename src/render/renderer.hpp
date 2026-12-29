@@ -27,7 +27,7 @@ public:
 
 private:
     struct GpuBody { unsigned vao = 0, vbo = 0; double radius = -1.0; int count = 0; };
-    unsigned progBody_ = 0, progTrail_ = 0, progStar_ = 0, progGlow_ = 0;
+    unsigned progBody_ = 0, progTrail_ = 0, progStar_ = 0, progGlow_ = 0, progVignette_ = 0;
     unsigned gridVao_ = 0, gridVbo_ = 0;
     unsigned trailVao_ = 0, trailVbo_ = 0;
     unsigned starVao_ = 0, starVbo_ = 0;
@@ -36,6 +36,8 @@ private:
     std::unordered_map<std::uint64_t, GpuBody> gpu_;
     std::vector<float> scratch_;
     std::vector<float> ring_;              // reused selection/hover ring vertices
+    std::vector<float> gridMinor_;         // displaced minor grid lines (dim ink)
+    std::vector<float> gridMajor_;         // displaced major grid lines and centre axes
 
     // The grid template only changes when the scene's grid config changes, so it is
     // rebuilt on demand instead of every frame (build once per scene config).
@@ -49,10 +51,12 @@ private:
     struct StarUniforms { int view = -1, proj = -1, camPos = -1, radius = -1; };
     struct GlowUniforms { int view = -1, proj = -1, center = -1, right = -1, up = -1,
                           scale = -1, color = -1, strength = -1; };
+    struct VignetteUniforms { int strength = -1; };
     BodyUniforms uBody_;
     TrailUniforms uTrail_;
     StarUniforms uStar_;
     GlowUniforms uGlow_;
+    VignetteUniforms uVignette_;
 
     void syncBodies(const gs::World& world);
     void drawStarfield(const Camera& cam, float aspect);
@@ -63,6 +67,7 @@ private:
     void drawRing(const gs::World& world, const Camera& cam, float aspect, std::uint64_t id,
                   const glm::vec4& color, float ringScale, bool dashed = false);
     void drawConic(const Camera& cam, float aspect, const ConicOverlay& conic);
+    void drawVignette();
 };
 
 } // namespace gs::render

@@ -134,6 +134,19 @@ add_custom_command(TARGET sadim POST_BUILD
     "$<TARGET_FILE_DIR:sadim>/NOTICES.md"
   COMMENT "Copying runtime DLLs and bundled UI assets for sadim")
 
+# Self-contained release folder: release/sadim/ with the executable, DLLs, fonts,
+# wordmark, README and every licence notice. Build it with
+#   cmake --build build --config Release --target sadim_release
+add_custom_target(sadim_release
+  COMMAND ${CMAKE_COMMAND}
+    "-DSADIM_EXE=$<TARGET_FILE:sadim>"
+    "-DSADIM_RELEASE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/release/sadim"
+    "-DSADIM_THIRD_PARTY=${THIRD_PARTY_DIR}"
+    "-DSADIM_README=${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/stage_release.cmake"
+  DEPENDS sadim
+  COMMENT "Staging the self-contained release folder in release/sadim")
+
 enable_testing()
 
 add_executable(test_physics tests/test_physics.cpp)

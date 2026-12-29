@@ -1,6 +1,7 @@
 # --- Build output ---
 build/
 out/
+release/
 
 # CMake generated files
 CMakeCache.txt

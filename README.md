@@ -17,11 +17,13 @@ It started with the embarrassingly basic question of whether I could even get a 
 - **Barnes-Hut O(n log n) gravity** — for more than 64 bodies an octree approximation replaces the O(n²) all-pairs sum, with θ = 0.5 and a cross-checked, sub-1% error against the exact solver (CTest #11).
 - **3D free-fly camera** — WASD to move, right-drag to look, scroll to zoom. Fly speed scales with your distance from the origin, so navigation feels the same in every scene.
 - **Spawn, select, follow, grab & fling** — left-click empty space drops a new body where you clicked; left-click a body selects it (a dashed violet ring marks it); hover highlights what's under the cursor; drag a body to grab and reposition it, and release to fling it with the pointer's velocity.
-- **Space-time grid** — a wireframe grid whose height dips into a smooth potential well around each body (depth proportional to its Schwarzschild radius, width scaled to the scene), so heavy objects visibly "sink" the sheet. Modes: **bend**, **flat**, or **off**.
-- **Layered space backdrop** — a deep-space clear colour, a 1600-star background that rides with the camera, and additive glow halos around self-luminous bodies. 4× MSAA and vsync are on by default.
-- **Instrument UI (Dear ImGui + ImPlot, IBM Plex fonts)** — an Explore / Lab / Validate mode bar over one shared world, collapsible scene and body drawers, and a live ImPlot dock for energy and angular momentum drift, separation, and speed. Selection uses a dashed violet ring plus the rare annotation colour so it never relies on colour alone. Toggle panels with **H**.
+- **Space-time grid** — a wireframe grid whose height dips into a smooth potential well around each body (depth proportional to its Schwarzschild radius, width scaled to the scene), so heavy objects visibly "sink" the sheet. Modes: **bend**, **flat**, or **off**. Grid lines are drawn in two ink tiers — every fourth line plus the two centre axes read brighter than the rest — with tick spacing still measured in scene units.
+- **Layered space backdrop** — a deep-space clear colour, a 1600-star background that rides with the camera (dim stars cool blue-white, bright ones warming toward white), additive glow halos around self-luminous bodies, and a soft radial vignette that pulls the corners toward the indigo-charcoal backdrop. 4× MSAA and vsync are on by default.
+- **Instrument UI (Dear ImGui + ImPlot, IBM Plex fonts)** — an Explore / Lab / Validate mode bar over one shared world, collapsible scene and body drawers, and a live ImPlot dock for energy and angular momentum drift, separation, and speed. Panel surfaces stay translucent (alpha at or below 0.6), section labels are dim uppercase and values bright, and selection uses a dashed violet ring plus the rare annotation colour so it never relies on colour alone. Toggle panels with **H**.
 - **Launch helpers** — a predicted two-body conic preview while placing, circular and escape velocity snaps (**C** / **E**), and live orbital elements (`a`, `e`, `i`, `T`) with a warning when third-body perturbation makes the two-body estimate unreliable.
 - **Measurement tools** — energy and angular momentum computed with the same Plummer softening as the force solver, current and maximum relative drift readouts, and CSV export (saved to `%APPDATA%\Sadim\diagnostics.csv`).
+- **Guided experiments** — **Lab** mode loads three ready setups (Kepler's third law, slingshot delta-v, conservation audit) that reset the world, diagnostics and plots together, show the measured quantities beside the analytic prediction, and export the results to CSV.
+- **Deterministic replay** — **Validate** mode records a run with a tick-stamped command log and checkpoints, then replays it tick for tick with play, pause, single-step and jump-to-checkpoint.
 - **Onboarding and honest labels** — a dismissible three-step getting-started ribbon (remembered across launches), the full key reference behind **F1**, and an explicit label on the bent grid that its depth is exaggerated and not general relativity. **Lab** mode defaults the grid to flat.
 - **Time controls** — pause/step (**P** / **.**), and a geometric time-scale dial (**=** speeds up by ×√10, **−** slows by /√10, **0** returns to real time). Useful for watching a solar system tick in seconds or a galaxy drift for millennia.
 - **Preset scenes** — four one-key systems: **1** Solar System, **2** Binary Stars, **3** Slingshot, **4** Chaos disk.
@@ -61,6 +63,30 @@ build\Debug\sadim.exe
 (With the MinGW generator the executable is at `build\sadim.exe`.)
 
 The app launches straight into the **Solar System** preset with a short getting-started ribbon you can dismiss (it stays dismissed on later launches). Press **F1** any time for the full key reference.
+
+## Release folder
+
+To stage a self-contained folder that runs without a compiler or the VC++ redistributable, build the Release configuration and the `sadim_release` target:
+
+```bat
+cmake --build build --config Release --target sadim_release
+```
+
+That writes `release/sadim/` containing:
+
+```
+release/sadim/
+├── sadim.exe                     # windowed (no console), static CRT
+├── glfw3.dll
+├── glew32.dll
+├── fonts/                        # IBM Plex Sans Regular / SemiBold, IBM Plex Mono Regular, OFL.txt
+├── assets/sadim_wordmark.png     # pre-rendered سديم wordmark
+├── licenses/                     # GLM, GLFW, GLEW, Dear ImGui and ImPlot licence copies
+├── NOTICES.md                    # aggregated third-party notices
+└── README.md
+```
+
+Copy or zip the whole folder; double-clicking `sadim.exe` opens the Solar System preset. The folder is generated output and is ignored by git.
 
 ## Controls
 
@@ -135,7 +161,9 @@ All numeric tokens are written with 17 significant digits, LF line endings and n
 
 ```
 sadim/
-├── CMakeLists.txt            # Build script (vendored deps, MSVC + MinGW)
+├── CMakeLists.txt            # Build script (vendored deps, MSVC + MinGW, release staging)
+├── cmake/
+│   └── stage_release.cmake   # Copies the runnable release folder
 ├── 3D_test.cpp               # Historical hello-world (not built; see "Why I built this")
 ├── src/
 │   ├── app/
@@ -147,13 +175,13 @@ sadim/
 │   │   ├── logger.cpp/.hpp   # append-only UTF-8 log + GLFW error sink
 │   │   └── paths.cpp/.hpp    # exe dir, %LOCALAPPDATA%, %APPDATA% resolution
 │   ├── render/
-│   │   ├── renderer.cpp/.hpp  # starfield, grid, trails, glow halos, bodies, conic & selection overlays
+│   │   ├── renderer.cpp/.hpp  # starfield, two-tier grid, trails, glow, bodies, conic, rings, vignette
 │   │   ├── mesh.cpp/.hpp      # sphere mesh generation
 │   │   ├── grid.cpp/.hpp      # grid geometry + spacetime well displacement
 │   │   ├── camera.hpp         # fly/follow camera
 │   ├── ui/
 │   │   ├── ui.cpp/.hpp        # ImGui instrument panels, modes, ribbon, toasts, CSV button
-│   │   ├── plots.cpp/.hpp     # ImPlot live drift / separation / speed tabs
+│   │   ├── plots.cpp/.hpp     # ImPlot live drift / separation / speed / Kepler tabs
 │   │   ├── theme.cpp/.hpp     # observatory palette and film-graded body colours
 │   │   ├── fonts.cpp/.hpp     # IBM Plex TTF atlas + Arabic wordmark texture
 │   │   └── gl_state.cpp/.hpp  # RAII guard around OpenGL state shared with ImGui
@@ -164,6 +192,8 @@ sadim/
 │   │   ├── barnes_hut.cpp/.hpp# octree + O(n log n) acceleration
 │   │   ├── diagnostics.cpp/.hpp # Plummer-consistent E/L drift history + CSV export
 │   │   ├── orbital_elements.cpp/.hpp # two-body elements, conic preview, velocity snaps
+│   │   ├── experiment.cpp/.hpp # guided setups, measurements and Kepler fit
+│   │   ├── replay.cpp/.hpp    # tick-stamped command log and checkpoint replay
 │   │   ├── body.hpp           # Body struct (mass, density, colour, trail)
 │   │   ├── constants.hpp      # G, UNIT, etc.
 ├── tests/
@@ -173,7 +203,9 @@ sadim/
 │   ├── test_diagnostics.cpp   # softened energy consistency, drift bounds, CSV validation
 │   ├── test_elements.cpp      # orbital elements, conic preview vs World, velocity snaps
 │   ├── test_event_queue.cpp   # UI-vs-canvas input routing and drag release delivery
-│   └── test_camera_framing.cpp # all four presets inside the camera frustum
+│   ├── test_camera_framing.cpp # all four presets inside the camera frustum
+│   ├── test_experiments.cpp   # guided setups, measurements, Kepler fit accuracy
+│   └── test_replay.cpp        # deterministic replay and checkpoint jumps
 ├── third_party/
 │   ├── glm/                   # GLM — header-only math library
 │   ├── glew/                  # GLEW — headers + x64 DLL / import lib
@@ -188,7 +220,7 @@ sadim/
 
 ## Tests
 
-The project ships seven CTest suites:
+The project ships nine CTest suites:
 
 ```bat
 ctest --test-dir build --build-config Debug
@@ -201,6 +233,8 @@ ctest --test-dir build --build-config Debug
 - **elements** — circular, elliptical and inclined two-body elements, dominant attractor switching, velocity snaps, and conic preview matching the Plummer-softened trajectory (stationary and moving primaries).
 - **event_queue** — UI mouse/keyboard capture never spawning or grabbing bodies, canvas drag release delivered after the pointer enters a panel, and focus-loss cleanup.
 - **camera_framing** — all four presets project inside the camera frustum after `frameScene()`.
+- **experiments** — the three guided setups reset world, diagnostics and plots; the Kepler fit recovers the expected slope to within 1% with R² above 0.999; slingshot and conservation audit report measured and analytic values.
+- **replay** — recorded checkpoints reproduce body positions and velocities to at most 1e-9 relative at 30 fps and 240 fps, and a checkpoint jump restores the identical state.
 
 ## Known limitations & possible improvements
 

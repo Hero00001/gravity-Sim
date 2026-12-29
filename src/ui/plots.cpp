@@ -42,23 +42,23 @@ bool DiagnosticsPlots::draw(const gs::Diagnostics& diag, const gs::CsvMetadata& 
     if (ImGui::BeginTable("diag_header", 5, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
-        ImGui::TextDisabled("Solver");
+        ImGui::TextDisabled("SOLVER");
         ImGui::SameLine();
         ImGui::Text("%s (θ=%.2g)", meta.solver.c_str(), meta.theta);
         ImGui::TableSetColumnIndex(1);
-        ImGui::TextDisabled("bodies");
+        ImGui::TextDisabled("BODIES");
         ImGui::SameLine();
         ImGui::Text("%d", int(world.bodies.size()));
         ImGui::TableSetColumnIndex(2);
-        ImGui::TextDisabled("dE now / max");
+        ImGui::TextDisabled("dE NOW / MAX");
         ImGui::SameLine();
         ImGui::Text("%.2e / %.2e", curDe, diag.maxAbsDRel());
         ImGui::TableSetColumnIndex(3);
-        ImGui::TextDisabled("dL now / max");
+        ImGui::TextDisabled("dL NOW / MAX");
         ImGui::SameLine();
         ImGui::Text("%.2e / %.2e", curDl, diag.maxAbsLRel());
         ImGui::TableSetColumnIndex(4);
-        ImGui::TextDisabled("audit");
+        ImGui::TextDisabled("AUDIT");
         ImGui::SameLine();
         ImGui::TextUnformatted(diag.auditValid() ? "valid" : "invalid");
         ImGui::EndTable();

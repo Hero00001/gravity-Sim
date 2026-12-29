@@ -231,8 +231,13 @@ void SadimUi::drawTopBar(UiContext& ctx) {
         ImGui::SameLine(0.0f, 22.0f);
         ImGui::TextUnformatted(ctx.input->sceneName().c_str());
         ImGui::SameLine(0.0f, 16.0f);
-        ImGui::TextDisabled("%d bodies  ·  %s", int(ctx.world->bodies.size()),
-                            fmtDuration(ctx.world->simTime).c_str());
+        ImGui::TextDisabled("BODIES");
+        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::Text("%d", int(ctx.world->bodies.size()));
+        ImGui::SameLine(0.0f, 12.0f);
+        ImGui::TextDisabled("SIM TIME");
+        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::TextUnformatted(fmtDuration(ctx.world->simTime).c_str());
 
         if (ctx.recorder && ctx.recorder->isRecording()) {
             ImGui::SameLine(0.0f, 12.0f);
@@ -272,7 +277,9 @@ void SadimUi::drawTopBar(UiContext& ctx) {
         if (ImGui::SmallButton(ctx.input->hudVisible() ? "Hide panels (H)" : "Panels (H)"))
             ctx.input->setPanelsVisible(!ctx.input->hudVisible());
         ImGui::SameLine();
-        ImGui::TextDisabled("%.0f fps", ctx.fps);
+        ImGui::TextDisabled("FPS");
+        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::Text("%.0f", ctx.fps);
     }
     ImGui::End();
 }
@@ -560,15 +567,21 @@ void SadimUi::drawRibbon(UiContext& ctx) {
 
 void SadimUi::drawKeyReference(UiContext& ctx) {
     if (ImGui::Begin("Keys (F1 to close)")) {
-        ImGui::Text("WASD + Space / Shift   fly camera");
-        ImGui::Text("Right-drag or middle-drag   look around");
-        ImGui::Text("Left-click body   select; drag to grab and fling");
-        ImGui::Text("Left-click space   drop a new body; scroll pushes/pulls");
-        ImGui::Text("C / E   circular / escape velocity snap");
-        ImGui::Text("F follow   Delete remove   H hide/show panels");
-        ImGui::Text("1-4 presets   F5/F9/F10 quicksave/quickload/reset");
-        ImGui::Text("P pause   . step   = / - time scale   0 real time");
-        ImGui::Text("[ / ] trail length   Q quit");
+        // Keys stay dim, actions stay bright, so the list scans at a glance.
+        auto keyRow = [](const char* key, const char* action) {
+            ImGui::TextDisabled("%s", key);
+            ImGui::SameLine(190.0f);
+            ImGui::TextUnformatted(action);
+        };
+        keyRow("WASD + Space / Shift", "fly camera");
+        keyRow("Right-drag or middle-drag", "look around");
+        keyRow("Left-click body", "select; drag to grab and fling");
+        keyRow("Left-click space", "drop a new body; scroll pushes/pulls");
+        keyRow("C / E", "circular / escape velocity snap");
+        keyRow("F follow   Delete remove", "H hide/show panels");
+        keyRow("1-4 presets", "F5/F9/F10 quicksave/quickload/reset");
+        keyRow("P pause   . step", "= / - time scale   0 real time");
+        keyRow("[ / ] trail length   Q", "quit");
     }
     ImGui::End();
     (void)ctx;
@@ -580,7 +593,7 @@ void SadimUi::drawToasts() {
     for (auto it = toasts_.begin(); it != toasts_.end();) {
         if (it->expiresAt < clock_) { it = toasts_.erase(it); continue; }
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f - 220.0f, y), ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(0.92f);
+        ImGui::SetNextWindowBgAlpha(theme_.panelAlpha);
         const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                        ImGuiWindowFlags_AlwaysAutoResize;
