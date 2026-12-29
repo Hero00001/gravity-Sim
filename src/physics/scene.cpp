@@ -338,10 +338,24 @@ Scene snapshotFromWorld(const World& w, const std::string& name,
 void applySceneToWorld(World& w, const Scene& s) {
     w.reset();
     w.timeScale = s.timeScale;
-    // Real bodies are microscopic next to an astronomical scene (Earth is ~0.6 units
-    // across a 450,000-unit solar system), so raise the visual floor to a fraction of
-    // the scene's framed radius — otherwise every preset renders as an empty grid.
-    w.minVisualRadiusMeters = std::max(3.0e6, s.refRadiusUnits * UNIT * 0.015);
+    // Truth-first visual floor: derive it from the smallest distance between any two
+    // bodies, so a displayed disc can never cover another body's position. (A fixed
+    // fraction of the scene radius once drew planet discs wider than Mercury's whole
+    // orbit, smothering the Sun.) Clamped so tiny scenes still lift sub-pixel rocks
+    // above invisibility and huge scenes stay proportionate.
+    double minPair = 0.0;
+    for (std::size_t i = 0; i < s.bodies.size(); ++i) {
+        for (std::size_t j = i + 1; j < s.bodies.size(); ++j) {
+            const double d = glm::length(s.bodies[i].position - s.bodies[j].position);
+            if (minPair <= 0.0 || d < minPair) minPair = d;
+        }
+    }
+    const double upper = std::max(World::kAbsoluteVisualFloorMeters,
+                                  s.refRadiusUnits * UNIT * 0.015);
+    w.minVisualRadiusMeters = minPair > 0.0
+        ? std::clamp(World::kVisualFloorPairFraction * minPair,
+                     World::kAbsoluteVisualFloorMeters, upper)
+        : World::kAbsoluteVisualFloorMeters;
     for (const auto& b : s.bodies) {
         Body c = b;
         c.ghost = false; c.grabbed = false; c.trail.clear();

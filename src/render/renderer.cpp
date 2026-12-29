@@ -1,6 +1,7 @@
 #include "render/renderer.hpp"
 #include "render/grid.hpp"
 #include "render/mesh.hpp"
+#include "render/visual_size.hpp"
 #include "physics/constants.hpp"
 #include "core/logger.hpp"
 #include <GL/glew.h>
@@ -22,8 +23,13 @@ void main() {
     gl_Position = projection * view * model * vec4(aPos, 1.0);
     vec3 worldPos = (model * vec4(aPos, 1.0)).xyz;
     vec3 normal = normalize(aPos);
-    // Headlight from the origin (where the dominant mass normally sits).
-    lightIntensity = max(dot(normal, normalize(-worldPos)), 0.0);
+    // Headlight from the origin (where the dominant mass normally sits). Guard the
+    // degenerate case of a body sitting at the origin itself: normalize(vec3(0)) is
+    // undefined and NaNs used to crush the centre of the Sun's disc to black.
+    vec3 toOrigin = -worldPos;
+    float len = length(toOrigin);
+    vec3 lightDir = len > 1e-4 ? toOrigin / len : vec3(0.0, 1.0, 0.0);
+    lightIntensity = max(dot(normal, lightDir), 0.0);
 })glsl";
 
 const char* kBodyFS = R"glsl(
@@ -87,6 +93,33 @@ void main() {
     vec3 warm = vec3(1.00, 0.94, 0.84);
     vec3 col = mix(cool, warm, smoothstep(0.25, 0.95, vBright));
     FragColor = vec4(col, 0.18 + 0.72 * vBright);
+})glsl";
+
+// Screen-space dots for bodies that project below a couple of pixels. One vertex per
+// body (position in world units + display colour); the fragment shades a soft round
+// falloff so a dot reads like a distant sphere, not a hard square.
+const char* kDotVS = R"glsl(
+#version 330 core
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aCol;
+uniform mat4 view, projection;
+uniform float uPointSize;
+out vec3 vCol;
+void main() {
+    gl_Position = projection * view * vec4(aPos, 1.0);
+    gl_PointSize = uPointSize;
+    vCol = aCol;
+})glsl";
+
+const char* kDotFS = R"glsl(
+#version 330 core
+in vec3 vCol;
+out vec4 FragColor;
+void main() {
+    vec2 d = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(d, d);
+    if (r2 >= 1.0) discard;
+    FragColor = vec4(vCol, 1.0 - r2 * r2);   // bright centre, soft edge
 })glsl";
 
 // Camera-facing additive halo for self-luminous bodies (stars).
@@ -237,12 +270,14 @@ bool Renderer::init() {
     progStar_ = link(kStarVS, kStarFS);
     progGlow_ = link(kGlowVS, kGlowFS);
     progVignette_ = link(kVignetteVS, kVignetteFS);
-    if (!progBody_ || !progTrail_ || !progStar_ || !progGlow_ || !progVignette_) {
+    progDot_ = link(kDotVS, kDotFS);
+    if (!progBody_ || !progTrail_ || !progStar_ || !progGlow_ || !progVignette_ || !progDot_) {
         if (progBody_) glDeleteProgram(progBody_);
         if (progTrail_) glDeleteProgram(progTrail_);
         if (progStar_) glDeleteProgram(progStar_);
         if (progGlow_) glDeleteProgram(progGlow_);
         if (progVignette_) glDeleteProgram(progVignette_);
+        if (progDot_) glDeleteProgram(progDot_);
         return false;
     }
 
@@ -270,6 +305,9 @@ bool Renderer::init() {
     uGlow_.color       = glGetUniformLocation(progGlow_, "uColor");
     uGlow_.strength    = glGetUniformLocation(progGlow_, "uStrength");
     uVignette_.strength = glGetUniformLocation(progVignette_, "uStrength");
+    uDot_.view       = glGetUniformLocation(progDot_, "view");
+    uDot_.proj       = glGetUniformLocation(progDot_, "projection");
+    uDot_.pointSize  = glGetUniformLocation(progDot_, "uPointSize");
 
     // --- grid line buffer ---
     glGenVertexArrays(1, &gridVao_);
@@ -336,6 +374,18 @@ bool Renderer::init() {
         glEnableVertexAttribArray(0);
         glBindVertexArray(0);
     }
+
+    // --- dot buffer (pos.xyz + colour.rgb), streamed per frame ---
+    glGenVertexArrays(1, &dotVao_);
+    glGenBuffers(1, &dotVbo_);
+    glBindVertexArray(dotVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, dotVbo_);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float),
+                          (void*)(3 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+    glBindVertexArray(0);
     return true;
 }
 
@@ -353,11 +403,14 @@ void Renderer::shutdown() {
     glDeleteBuffers(1, &starVbo_);
     glDeleteVertexArrays(1, &glowVao_);
     glDeleteBuffers(1, &glowVbo_);
+    glDeleteVertexArrays(1, &dotVao_);
+    glDeleteBuffers(1, &dotVbo_);
     glDeleteProgram(progBody_);
     glDeleteProgram(progTrail_);
     glDeleteProgram(progStar_);
     glDeleteProgram(progGlow_);
     glDeleteProgram(progVignette_);
+    glDeleteProgram(progDot_);
 }
 
 void Renderer::draw(const gs::World& world, const Camera& cam, int fbw, int fbh,
@@ -378,13 +431,15 @@ void Renderer::draw(const gs::World& world, const Camera& cam, int fbw, int fbh,
 
     drawGrid(grid, world, cam, aspect);
     drawTrails(world, cam, aspect);
-    drawGlow(world, cam, aspect);                        // halo behind the body itself
-    drawBodies(world, cam, aspect);
+    drawGlow(world, cam, aspect, float(fbh));            // halo behind the body itself
+    drawBodies(world, cam, aspect, float(fbh));
     if (conic) drawConic(cam, aspect, *conic);
     if (hoverId != 0 && hoverId != selectedId)
-        drawRing(world, cam, aspect, hoverId, glm::vec4(0.55f, 0.60f, 0.70f, 0.45f), 1.35f, false);
+        drawRing(world, cam, aspect, float(fbh), hoverId,
+                 glm::vec4(0.55f, 0.60f, 0.70f, 0.45f), 1.35f, false);
     // Violet reserved for annotation, dashed so selection never relies on colour alone.
-    drawRing(world, cam, aspect, selectedId, glm::vec4(0.725f, 0.651f, 1.0f, 0.95f), 1.6f, true);
+    drawRing(world, cam, aspect, float(fbh), selectedId,
+             glm::vec4(0.725f, 0.651f, 1.0f, 0.95f), 1.6f, true);
 
     // Vignette last, still inside the 3D pass so UI panels drawn afterwards stay untouched.
     drawVignette();
@@ -444,24 +499,54 @@ void Renderer::syncBodies(const gs::World& world) {
     }
 }
 
-void Renderer::drawBodies(const gs::World& world, const Camera& cam, float aspect) {
+void Renderer::drawBodies(const gs::World& world, const Camera& cam, float aspect,
+                          float viewportH) {
     glUseProgram(progBody_);
     glUniform1i(uBody_.isGrid, 0);
+    dotScratch_.clear();
     for (const auto& b : world.bodies) {
         auto it = gpu_.find(b.id);
         if (it == gpu_.end()) continue;
-        glUniform1i(uBody_.glow, b.glow ? 1 : 0);
-        const glm::vec4 toned = filmGradeColor(b.color, b.glow);
-        glUniform4f(uBody_.objectColor, toned.r, toned.g, toned.b, toned.a);
         const glm::vec3 units = glm::vec3(b.position) / float(UNIT);
+        const glm::vec4 toned = filmGradeColor(b.color, b.glow);
+        // Projected-size decision: below a couple of pixels the real sphere mesh would
+        // be invisible noise, so draw a screen-space dot in the body's colour instead.
+        // Zooming in raises the projected radius and crosses the threshold smoothly.
+        const double distU = double(glm::length(units - cam.pos));
+        const double projPx = projectedRadiusPixels(distU, it->second.radius,
+                                                    double(viewportH), double(cam.fov));
+        if (projPx < kDotThresholdPx) {
+            dotScratch_.insert(dotScratch_.end(),
+                               {units.x, units.y, units.z, toned.r, toned.g, toned.b});
+            continue;
+        }
+        glUniform1i(uBody_.glow, b.glow ? 1 : 0);
+        glUniform4f(uBody_.objectColor, toned.r, toned.g, toned.b, toned.a);
         setMats(uBody_.model, uBody_.view, uBody_.proj, cam, aspect,
                 glm::translate(glm::mat4(1.0f), units));
         glBindVertexArray(it->second.vao);
         glDrawArrays(GL_TRIANGLES, 0, it->second.count);
     }
+    if (!dotScratch_.empty()) drawDots(cam, aspect);
 }
 
-void Renderer::drawGlow(const gs::World& world, const Camera& cam, float aspect) {
+void Renderer::drawDots(const Camera& cam, float aspect) {
+    glUseProgram(progDot_);
+    glUniformMatrix4fv(uDot_.view, 1, GL_FALSE, glm::value_ptr(cam.view()));
+    glUniformMatrix4fv(uDot_.proj, 1, GL_FALSE, glm::value_ptr(cam.projection(aspect)));
+    glUniform1f(uDot_.pointSize, float(kDotPointPx));
+    glBindVertexArray(dotVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, dotVbo_);
+    glBufferData(GL_ARRAY_BUFFER, dotScratch_.size() * sizeof(float), dotScratch_.data(),
+                 GL_STREAM_DRAW);
+    glEnable(GL_PROGRAM_POINT_SIZE);
+    glDrawArrays(GL_POINTS, 0, GLsizei(dotScratch_.size() / 6));
+    glDisable(GL_PROGRAM_POINT_SIZE);
+    glBindVertexArray(0);
+}
+
+void Renderer::drawGlow(const gs::World& world, const Camera& cam, float aspect,
+                        float viewportH) {
     bool any = false;
     for (const auto& b : world.bodies) if (b.glow) { any = true; break; }
     if (!any) return;
@@ -480,8 +565,15 @@ void Renderer::drawGlow(const gs::World& world, const Camera& cam, float aspect)
         if (!b.glow) continue;
         const float disp = float(world.displayRadius(b) / gs::UNIT);
         const glm::vec3 c = glm::vec3(b.position) / float(gs::UNIT);
+        // Scale the halo with the displayed disc, but never below a few pixels on
+        // screen: a distant star must read as a bright dot with a tight halo, not
+        // vanish — or worse, inflate into a giant blob that swallows its neighbours.
+        const double distU = double(glm::length(c - cam.pos));
+        const double minScale = worldUnitsForPixelRadius(kMinGlowHaloPx, distU,
+                                                         double(viewportH), double(cam.fov));
+        const double scaleU = std::max(double(disp) * 3.2, minScale);
         glUniform3f(uGlow_.center, c.x, c.y, c.z);
-        glUniform1f(uGlow_.scale, disp * 3.2f);
+        glUniform1f(uGlow_.scale, float(scaleU));
         glUniform4f(uGlow_.color, b.color.r, b.color.g, b.color.b, 1.0f);
         glUniform1f(uGlow_.strength, 0.85f);
         glDrawArrays(GL_TRIANGLES, 0, 6);
@@ -563,14 +655,20 @@ void Renderer::drawTrails(const gs::World& world, const Camera& cam, float aspec
 }
 
 void Renderer::drawRing(const gs::World& world, const Camera& cam, float aspect,
-                        std::uint64_t id, const glm::vec4& color, float ringScale, bool dashed) {
+                        float viewportH, std::uint64_t id, const glm::vec4& color,
+                        float ringScale, bool dashed) {
     if (id == 0) return;
     const gs::Body* sel = nullptr;
     for (const auto& b : world.bodies) if (b.id == id) { sel = &b; break; }
     if (!sel) return;
     const glm::vec3 c = glm::vec3(sel->position) / float(gs::UNIT);
     const float disp = float(world.displayRadius(*sel) / gs::UNIT);
-    const float ringR = disp * ringScale;      // proportional so it scales with the scene
+    // Proportional to the displayed disc, but never smaller than a few pixels on
+    // screen — selecting a dot-path body must still show a grabbable ring.
+    const double distU = double(glm::length(c - cam.pos));
+    const double minRing = worldUnitsForPixelRadius(kMinRingPx, distU,
+                                                    double(viewportH), double(cam.fov));
+    const float ringR = float(std::max(double(disp) * double(ringScale), minRing));
     const glm::vec3 r = cam.right();
     const glm::vec3 u = cam.up();
     ring_.clear();

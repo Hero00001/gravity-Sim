@@ -453,7 +453,7 @@ void SadimUi::drawRightDrawer(UiContext& ctx) {
                 ImGui::Text("mass: %.4g kg (%.3g M_sun)", b->mass, b->mass / kSolarMass);
                 ImGui::Text("speed: %.3g km/s", glm::length(b->velocity) / 1000.0);
                 ImGui::Text("physical radius: %s", fmtLength(b->radius()).c_str());
-                ImGui::TextDisabled("Visual size floor applied for display");
+                ImGui::TextDisabled("Visual size floor applied; tiny bodies render as dots");
 
                 gs::OrbitalAnalyzer analyzer;
                 const auto el = analyzer.compute(w, target);
@@ -512,7 +512,7 @@ void SadimUi::drawBottomDock(UiContext& ctx) {
                                       theme_.annotationViolet.b, 1.0f),
                                "Illustrative potential well, depth exaggerated, not general relativity");
         } else {
-            ImGui::TextDisabled("Grid flat / off. Visual body sizes use a size floor.");
+            ImGui::TextDisabled("Grid flat / off. Tiny bodies render as dots until you zoom in.");
         }
         gs::CsvMetadata meta;
         meta.G = gs::G;

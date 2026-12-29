@@ -766,6 +766,83 @@ static void test_fixed_step_high_timescale_no_freeze_and_bounded_debt() {
     }
 }
 
+static void test_display_never_covers_another_body() {
+    // The invariant an oversized visual floor once violated: planet discs wider than
+    // Mercury's whole orbit covered the Sun's position. After applySceneToWorld, every
+    // displayed disc must stay well inside half of the distance to the nearest other
+    // body, in every preset.
+    for (int n = 1; n <= 4; ++n) {
+        const gs::Scene s = gs::preset(n);
+        gs::World w;
+        gs::applySceneToWorld(w, s);
+        CHECK(w.minVisualRadiusMeters >= World::kAbsoluteVisualFloorMeters);
+        CHECK(w.minVisualRadiusMeters <=
+              std::max(World::kAbsoluteVisualFloorMeters, s.refRadiusUnits * gs::UNIT * 0.015));
+        for (std::size_t i = 0; i < w.bodies.size(); ++i) {
+            double nearest = 0.0;
+            for (std::size_t j = 0; j < w.bodies.size(); ++j) {
+                if (i == j) continue;
+                const double d = glm::length(w.bodies[i].position - w.bodies[j].position);
+                if (nearest <= 0.0 || d < nearest) nearest = d;
+            }
+            CHECK(nearest > 0.0);
+            CHECK(w.displayRadius(w.bodies[i]) < 0.5 * nearest);
+        }
+    }
+    // The Solar System floor specifically: a small fraction of the Sun–Mercury gap,
+    // not a fraction of the whole scene radius.
+    gs::World w;
+    gs::applySceneToWorld(w, gs::makeSolarSystem());
+    CHECK_NEAR(w.minVisualRadiusMeters,
+               World::kVisualFloorPairFraction * 5.79e10, 1.0e6);
+    const gs::Body& sun = w.bodies[0];
+    const gs::Body& mercury = w.bodies[1];
+    // Mercury's orbit (5.79e10 m) must dwarf both displayed discs (the Sun's
+    // compressive boost puts it at roughly a tenth of the gap, never near half).
+    CHECK(w.displayRadius(mercury) < 0.2 * glm::length(mercury.position - sun.position));
+    CHECK(w.displayRadius(sun) < 0.2 * glm::length(mercury.position - sun.position));
+}
+
+static void test_display_monotonic_in_physical_radius() {
+    // A bigger physical radius must never display smaller, across every preset and a
+    // synthetic ladder of masses spanning far below and above the floor.
+    for (int n = 1; n <= 4; ++n) {
+        gs::World w;
+        gs::applySceneToWorld(w, gs::preset(n));
+        std::vector<std::pair<double, double>> rd;   // (physical radius, display radius)
+        rd.reserve(w.bodies.size());
+        for (const auto& b : w.bodies) rd.push_back({b.radius(), w.displayRadius(b)});
+        std::sort(rd.begin(), rd.end());
+        for (std::size_t i = 1; i < rd.size(); ++i)
+            if (rd[i].first > rd[i - 1].first)
+                CHECK(rd[i].second >= rd[i - 1].second);
+    }
+    gs::World w;
+    gs::applySceneToWorld(w, gs::makeSolarSystem());
+    double prevDisplay = -1.0;
+    for (double m = 1e18; m <= 1e30; m *= 3.0) {
+        gs::Body b; b.mass = m; b.density = 3344.0;
+        const double d = w.displayRadius(b);
+        CHECK(d > prevDisplay);                      // strictly increasing with radius
+        prevDisplay = d;
+    }
+    // Continuity across the floor itself: display must keep rising through r = floor
+    // (a branch at the boundary once dropped the display from ~(1+span)·floor to r,
+    // letting a heavier body render smaller than a lighter one).
+    const double f = w.minVisualRadiusMeters;
+    auto displayAt = [&](double r) {
+        gs::Body b;
+        b.mass = (4.0 * 3.14159265358979323846 / 3.0) * 1000.0 * r * r * r;
+        b.density = 1000.0;                          // r = cbrt(3m/4πρ) == r
+        return w.displayRadius(b);
+    };
+    CHECK(displayAt(0.0) >= f);                      // smallest body still visible
+    CHECK(displayAt(0.9 * f) < displayAt(f));
+    CHECK(displayAt(f) < displayAt(1.1 * f));
+    CHECK(displayAt(1.1 * f) < displayAt(2.0 * f));
+    CHECK(displayAt(2.0 * f) < displayAt(8.0 * f));
+}
+
 int main() {
     test_fps_independence();
     test_step_cap_and_clamp();
@@ -787,6 +864,8 @@ int main() {
     test_time_scale_fast_forward();
     test_time_scale_exact_at_low_fps();
     test_scene_visual_floor();
+    test_display_never_covers_another_body();
+    test_display_monotonic_in_physical_radius();
     test_solver_softening_is_consistent();
     test_solver_switch_is_continuous();
     test_barnes_hut_matches_direct();

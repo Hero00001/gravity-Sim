@@ -1,6 +1,7 @@
 #include "render/mesh.hpp"
 #include "render/grid.hpp"
 #include "render/camera.hpp"
+#include "render/visual_size.hpp"
 #include "physics/body.hpp"
 #include "physics/constants.hpp"
 #include <cmath>
@@ -145,6 +146,29 @@ static void test_grid_bend_is_visible_and_localized() {
     CHECK(dipAtHeavy > dipAtLight);
 }
 
+static void test_projected_radius_math() {
+    using namespace gs::render;
+    // Known distances: the Sun's honest display disc (~589 units with the pair-gap
+    // floor) at the Solar System's framed camera distance on a 1080p, 45-degree
+    // viewport projects to well under a pixel, so it correctly takes the dot path.
+    const double sunFullView = projectedRadiusPixels(1.0e6, 589.0, 1080.0, 45.0);
+    CHECK_NEAR(sunFullView, 0.768, 0.002);
+    CHECK(sunFullView < kDotThresholdPx);
+    // A 2000-unit disc at the same distance is already past the threshold.
+    CHECK(projectedRadiusPixels(1.0e6, 2000.0, 1080.0, 45.0) >= kDotThresholdPx);
+    // Halving the view distance doubles the projected radius (pure perspective).
+    CHECK_NEAR(projectedRadiusPixels(5.0e5, 589.0, 1080.0, 45.0), 2.0 * sunFullView, 1e-9);
+    // Linear in display radius and in viewport height.
+    CHECK_NEAR(projectedRadiusPixels(1.0e6, 1178.0, 1080.0, 45.0), 2.0 * sunFullView, 1e-9);
+    CHECK_NEAR(projectedRadiusPixels(1.0e6, 589.0, 2160.0, 45.0), 2.0 * sunFullView, 1e-9);
+    // The inverse recovers the input radius exactly.
+    CHECK_NEAR(worldUnitsForPixelRadius(sunFullView, 1.0e6, 1080.0, 45.0), 589.0, 1e-6);
+    // The dot/sphere threshold flips exactly where the projected radius crosses it.
+    const double flipUnits = worldUnitsForPixelRadius(kDotThresholdPx, 1.0e6, 1080.0, 45.0);
+    CHECK(projectedRadiusPixels(1.0e6, flipUnits * 0.999, 1080.0, 45.0) < kDotThresholdPx);
+    CHECK(projectedRadiusPixels(1.0e6, flipUnits * 1.001, 1080.0, 45.0) >= kDotThresholdPx);
+}
+
 int main() {
     test_camera_pick_math();
     test_sphere_mesh_bounds();
@@ -152,6 +176,7 @@ int main() {
     test_grid_bodyless_displacement_identity();
     test_grid_flat_mode_identity_and_bend_dips_down();
     test_grid_bend_is_visible_and_localized();
+    test_projected_radius_math();
     if (g_failures) { std::printf("%d failure(s) out of %d assertions\n", g_failures, g_checks); return 1; }
     std::printf("all render tests passed (%d assertions)\n", g_checks);
     return 0;

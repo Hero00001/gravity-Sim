@@ -37,25 +37,35 @@ public:
         : forceModel(std::make_shared<NewtonianForceModel>()),
           integrator(std::make_shared<LeapfrogKDK>()) {}
 
-    // Visual floor for body radii (metres). Real bodies are often far too small to
-    // see at a scene's framed scale (e.g. Earth is 0.64 units across a 450,000-unit
-    // solar system), so every body is drawn at least this big. It is raised per scene
-    // by applySceneToWorld() to a fraction of the scene radius. Purely visual — physics
-    // always uses Body::radius().
+    // Visual floor for body radii (metres). Real bodies are far too small to see at a
+    // scene's framed scale (e.g. Earth is 0.64 units across a 450,000-unit solar
+    // system), so every body is drawn at least this big. The floor is purely visual —
+    // physics always uses Body::radius().
+    //
+    // applySceneToWorld() derives the per-scene floor from the smallest distance
+    // between any two bodies (a small fraction of it, clamped), so a displayed disc
+    // can never grow large enough to cover another body's position — the inner
+    // planets never smear over the Sun. A body that still projects below a couple of
+    // screen pixels is drawn as a screen-space dot instead of an inflated sphere
+    // (see render/visual_size.hpp for the projected-size math and thresholds).
     //
     // Below the floor a compressive map is applied instead of a hard clamp, so bodies
     // stay visible AND a heavier body still reads as bigger:
-    //     display = floor · (1 + span · (r/floor)^pow)      with 0 < r < floor
-    // i.e. display ∈ [floor, (1+span)·floor], strictly increasing in the physical
-    // radius. A hard clamp would have drawn the Sun and Mercury the same size.
-    double minVisualRadiusMeters = 3.0e6;   // 0.3 world-units
+    //     display = max(r, floor · (1 + span · (r/floor)^pow))
+    // Strictly increasing in the physical radius, and continuous across the floor
+    // itself: below it the compressive boost dominates, above it the true radius
+    // takes over once it outgrows the boost (a hard max() clamp would have drawn the
+    // Sun and Mercury the same size, and a branch at the floor would have let a
+    // heavier body display smaller — a jump from (1+span)·floor back down to r).
+    static constexpr double kAbsoluteVisualFloorMeters = 3.0e6;  // 0.3 world-units minimum
+    static constexpr double kVisualFloorPairFraction = 0.03;     // floor = this × min body gap
+    double minVisualRadiusMeters = kAbsoluteVisualFloorMeters;
     static constexpr double kVisualSpan = 3.0;   // max extra size above the floor
     static constexpr double kVisualPow  = 0.25;  // compression strength
     double displayRadius(const Body& b) const {
         const double r = b.radius();
-        if (r >= minVisualRadiusMeters) return r;
-        const double x = std::max(r, 0.0) / minVisualRadiusMeters;   // in [0, 1)
-        return minVisualRadiusMeters * (1.0 + kVisualSpan * std::pow(x, kVisualPow));
+        const double x = std::max(r, 0.0) / minVisualRadiusMeters;
+        return std::max(r, minVisualRadiusMeters * (1.0 + kVisualSpan * std::pow(x, kVisualPow)));
     }
 
     std::uint64_t spawn(const Body& b);
