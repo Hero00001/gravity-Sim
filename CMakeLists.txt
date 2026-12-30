@@ -143,6 +143,7 @@ add_custom_target(sadim_release
     "-DSADIM_RELEASE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/release/sadim"
     "-DSADIM_THIRD_PARTY=${THIRD_PARTY_DIR}"
     "-DSADIM_README=${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+    "-DSADIM_SCREENSHOTS=${CMAKE_CURRENT_SOURCE_DIR}/screenshots"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/stage_release.cmake"
   DEPENDS sadim
   COMMENT "Staging the self-contained release folder in release/sadim")

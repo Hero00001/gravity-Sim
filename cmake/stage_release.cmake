@@ -50,6 +50,9 @@ file(COPY "${SADIM_THIRD_PARTY}/NOTICES.md" DESTINATION "${SADIM_RELEASE_DIR}")
 if(SADIM_README AND EXISTS "${SADIM_README}")
   file(COPY "${SADIM_README}" DESTINATION "${SADIM_RELEASE_DIR}")
 endif()
+if(SADIM_SCREENSHOTS AND EXISTS "${SADIM_SCREENSHOTS}")
+  file(COPY "${SADIM_SCREENSHOTS}" DESTINATION "${SADIM_RELEASE_DIR}" PATTERN "*.png")
+endif()
 
 # Authoritative licence copies for every vendored library.
 stage_licence("${SADIM_THIRD_PARTY}/glm/copying.txt" "GLM-copying.txt")
